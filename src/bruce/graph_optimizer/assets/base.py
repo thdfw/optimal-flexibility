@@ -3,7 +3,7 @@ import json
 import subprocess
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Generic, Self, TypeVar
+from typing import Any, Generic, Self, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -184,6 +184,16 @@ class Asset(ABC, Generic[S, A, P]):
 
     @abstractmethod
     def cost(self, state: S, next_state: S, action: A, time_step: int, mode: int = 0) -> float:
+        raise NotImplementedError
+
+    @abstractmethod
+    def edge_terms(self, state: S, action: A, time_step: int, mode: int = 0) -> Any:
+        """The asset's cost terms for an edge that do not depend on the successor state."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def cost_to_successor(self, terms: Any, state: S, next_state: S, action: A, time_step: int) -> float:
+        """The edge cost to ``next_state``, given the ``edge_terms`` of the same state and action."""
         raise NotImplementedError
 
     @abstractmethod
