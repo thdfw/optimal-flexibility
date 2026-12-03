@@ -124,8 +124,9 @@ class Graph(Generic[S, A, P]):
                         continue
                     heads = tuple(self.nodes_by[time_step + 1][(index, next_mode)] for index, _ in successors)
                     weights = tuple(weight for _, weight in successors)
+                    terms = self.asset.edge_terms(node.state, action, time_step, node.mode)
                     cost = sum(
-                        weight * self.asset.cost(node.state, next_state, action, time_step, node.mode)
+                        weight * self.asset.cost_to_successor(terms, node.state, next_state, action, time_step)
                         for next_state, weight in zip(next_states, weights, strict=True)
                     )
                     elec_used_kwh = self.asset.elec_used_kwh(node.state, action, time_step)

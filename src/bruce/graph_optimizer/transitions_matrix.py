@@ -62,7 +62,8 @@ def _expected_matrix_shape[S: State, A: Action, P: Params](asset: Asset[S, A, P]
 
 def _build_transition_matrix[S: State, A: Action, P: Params](asset: Asset[S, A, P]) -> TransitionMatrix:
     shape = _expected_matrix_shape(asset)
-    logger.info(f"Building transition matrix with shape: {shape}")
+    path = _transition_matrix_path(asset)
+    logger.info(f"Building transition matrix with shape: {shape}, will save to {path}")
     n_variants = asset.transition_matrix_variant_count()
     entries: dict[tuple[int, ...], list[tuple[int, float]]] = {}
     for action in asset.action_space:
@@ -96,7 +97,6 @@ def _build_transition_matrix[S: State, A: Action, P: Params](asset: Asset[S, A, 
             indices[key + (j,)] = index
             weights[key + (j,)] = weight
 
-    path = _transition_matrix_path(asset)
     path.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(path, next_state_index=indices, next_state_weight=weights)
     logger.info(f"Saved transition matrix to {path} ({path.stat().st_size / 1e6:.1f} MB)")

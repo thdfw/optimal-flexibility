@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 
@@ -21,7 +21,22 @@ if TYPE_CHECKING:
     from .model import HeatPumpWaterTankModel
 
 OTHER_SIDE_MAX_WINDOW_KWH = 2.0
+# A pass through the storage that supplies less than this ends the draw. Recirculated water
+# approaches the return temperature geometrically, so without this cutoff an undeliverable
+# draw keeps going for dozens of passes until floating-point rounding stops it.
+MIN_DRAW_PASS_KWH = 1e-3
 COLDEST_TANK_TEMP_F = 70
+
+
+class HeatPumpWaterTankEdgeTerms(NamedTuple):
+    """The parts of an edge's cost that depend on the state and action but not on the successor."""
+
+    elec_used_kwh: float
+    energy_cost: float
+    stability_penalty: float
+    short_cycle_penalty: float
+    rswt_layers: list[tuple[float, float]]
+    deliverable_kwh: float
 
 
 class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankAction, HeatPumpWaterTankParams]):
@@ -725,6 +740,40 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
     def rollout_quantity(self, state: HeatPumpWaterTankState) -> float:
         return state.energy
 
+    def edge_terms(
+        self,
+        state: HeatPumpWaterTankState,
+        action: HeatPumpWaterTankAction,
+        time_step: int,
+        mode: int = 0,
+    ) -> HeatPumpWaterTankEdgeTerms:
+        elec_used_kwh = self.elec_used_kwh(state, action, time_step)
+        drawn = self._discharge_drawn(state, action, time_step)
+        return HeatPumpWaterTankEdgeTerms(
+            elec_used_kwh=elec_used_kwh,
+            energy_cost=self.params.elec_price_mwh[time_step] / 1000 * elec_used_kwh,
+            stability_penalty=self.stability_penalty(time_step, elec_used_kwh),
+            short_cycle_penalty=self.short_cycle_penalty(state, action, time_step, mode),
+            rswt_layers=self._rswt_layers(drawn, state, action, time_step),
+            deliverable_kwh=sum(supplied for _, supplied in drawn),
+        )
+
+    def cost_to_successor(
+        self,
+        terms: HeatPumpWaterTankEdgeTerms,
+        state: HeatPumpWaterTankState,
+        next_state: HeatPumpWaterTankState,
+        action: HeatPumpWaterTankAction,
+        time_step: int,
+    ) -> float:
+        cost = terms.energy_cost
+        if self._rswt_applies(state, next_state, action, time_step):
+            cost += self._rswt_shortfall_penalty(terms.rswt_layers, time_step)
+        cost += self._unmet_load_value(state, next_state, action, time_step, terms.deliverable_kwh)
+        cost += terms.stability_penalty
+        cost += terms.short_cycle_penalty
+        return cost
+
     def cost(
         self,
         state: HeatPumpWaterTankState,
@@ -733,25 +782,8 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
         time_step: int,
         mode: int = 0,
     ) -> float:
-
-        elec_price_kwh = self.params.elec_price_mwh[time_step] / 1000
-
-        hp_kwh_el = self.elec_used_kwh(state, action, time_step)
-        cost = elec_price_kwh * hp_kwh_el
-
-        # RSWT penalty
-        cost += self.rswt_penalty(state, next_state, action, time_step)
-
-        # Unmet load penalty
-        cost += self.unmet_load_penalty(state, next_state, action, time_step)
-
-        # Plan stability penalty
-        cost += self.stability_penalty(time_step, hp_kwh_el)
-
-        # Short-cycle penalty
-        cost += self.short_cycle_penalty(state, action, time_step, mode)
-
-        return cost
+        terms = self.edge_terms(state, action, time_step, mode)
+        return self.cost_to_successor(terms, state, next_state, action, time_step)
 
     def short_cycle_penalty(
         self,
@@ -855,17 +887,51 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
         action: HeatPumpWaterTankAction,
         time_step: int,
     ) -> float:
+        if not self._rswt_applies(state, next_state, action, time_step):
+            return 0
+        drawn = self._discharge_drawn(state, action, time_step)
+        return self._rswt_shortfall_penalty(self._rswt_layers(drawn, state, action, time_step), time_step)
+
+    def _rswt_applies(
+        self,
+        state: HeatPumpWaterTankState,
+        next_state: HeatPumpWaterTankState,
+        action: HeatPumpWaterTankAction,
+        time_step: int,
+    ) -> bool:
         if not self.params.rswt_penalty_enabled:
-            return 0
-        rswt = self.params.rswt_f[time_step]
+            return False
         if action.heat_to_store_kwh >= 0 or self.params.load_kwh[time_step] <= 0:
-            return 0
-        if state.top_temp >= rswt and next_state.top_temp >= rswt:
-            return 0
+            return False
+        rswt = self.params.rswt_f[time_step]
+        return not (state.top_temp >= rswt and next_state.top_temp >= rswt)
 
+    def _rswt_layers(
+        self,
+        drawn: list[tuple[float, float]],
+        state: HeatPumpWaterTankState,
+        action: HeatPumpWaterTankAction,
+        time_step: int,
+    ) -> list[tuple[float, float]]:
+        """Layers the load would have drawn at RSWT, for the water ``drawn`` from the top.
+
+        Counting layers at rswt rather than layers drawn keeps lukewarm water, which gives little heat
+        per layer and is drawn many times over, from weighing more than colder water.
+
+        Each layer drawn is returned to the bottom at RWT, so once all original layers have been drawn,
+        the returned water is drawn next, in the order it came back. Once the water drawn is too cold
+        to give any heat, the rest of the load is left uncounted: that undeliverable heat is priced
+        by the unmet-load penalty, not as water drawn below RSWT.
+        """
+        rswt = self.params.rswt_f[time_step]
         load_bucket = self.transition_variant(state, action, time_step)
-        drawn_layers = self.layers_drawn(state, -action.heat_to_store_kwh, load_bucket, rswt=rswt)
+        rswt_layer_kwh = self._layer_kwh_per_f() * (rswt - self.params.rwt(rswt, load_bucket))
+        if rswt_layer_kwh <= 0:
+            return []
+        return [(temp, supplied_kwh / rswt_layer_kwh) for temp, supplied_kwh in drawn]
 
+    def _rswt_shortfall_penalty(self, layers: list[tuple[float, float]], time_step: int) -> float:
+        rswt = self.params.rswt_f[time_step]
         exponent_rate = self.params.rswt_penalty_exponent_rate
         weight = self.params.rswt_penalty_weight
         decay = self.params.rswt_penalty_decay
@@ -875,13 +941,25 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
 
         shortfall = sum(
             fraction * layer_gallons * max(0.0, math.exp(exponent_rate * (rswt - temp)) - 1)
-            for temp, fraction in drawn_layers
+            for temp, fraction in layers
         )
         return (
             self._horizon_median_elec_price_kwh
             * decay ** (max_hour - min(elapsed_hours, max_hour))
             * weight
             * shortfall
+        )
+
+    def _discharge_drawn(
+        self,
+        state: HeatPumpWaterTankState,
+        action: HeatPumpWaterTankAction,
+        time_step: int,
+    ) -> list[tuple[float, float]]:
+        if action.heat_to_store_kwh >= 0:
+            return []
+        return self._drawn_layer_heat(
+            state, -action.heat_to_store_kwh, self.transition_variant(state, action, time_step)
         )
 
     def unmet_load_penalty(
@@ -904,13 +982,21 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
         weight then leaves the charge intact on the edge. When the water can give the heat but the
         requested end lies below the coldest state, the floor gap still depends on the head.
         """
+        deliverable = sum(supplied for _, supplied in self._discharge_drawn(state, action, time_step))
+        return self._unmet_load_value(state, next_state, action, time_step, deliverable)
+
+    def _unmet_load_value(
+        self,
+        state: HeatPumpWaterTankState,
+        next_state: HeatPumpWaterTankState,
+        action: HeatPumpWaterTankAction,
+        time_step: int,
+        deliverable: float,
+    ) -> float:
         if not self.params.unmet_load_penalty_enabled or action.heat_to_store_kwh >= 0:
             return 0.0
         losses = self._losses_kwh(state, time_step)
         requested = -action.heat_to_store_kwh
-        deliverable = self.deliverable_discharge_kwh(
-            state, requested, self.transition_variant(state, action, time_step)
-        )
         undeliverable = max(0.0, requested - losses - deliverable)
         if undeliverable > 0.0:
             unmet_load_kwh = undeliverable
@@ -944,12 +1030,16 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
         energy_kwh: float,
         load_bucket: int,
     ) -> list[tuple[float, float]]:
-        """``(temperature °F, kWh supplied)`` for water drawn from the top toward ``energy_kwh``."""
+        """``(temperature °F, kWh supplied)`` for water drawn from the top toward ``energy_kwh``.
+
+        Stops after a full pass through the storage that supplies less than ``MIN_DRAW_PASS_KWH``.
+        """
         layer_kwh_per_f = self._layer_kwh_per_f()
         layers = self._temps_by_layer(state)
         drawn: list[tuple[float, float]] = []
         remaining_kwh = energy_kwh
         while remaining_kwh > 1e-9:
+            remaining_at_pass_start = remaining_kwh
             returned: list[float] = []
             for temp in layers:
                 rwt = self.params.rwt(temp, load_bucket)
@@ -962,32 +1052,7 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
                 if remaining_kwh <= 1e-9:
                     return drawn
                 returned.append(rwt)
+            if remaining_at_pass_start - remaining_kwh < MIN_DRAW_PASS_KWH:
+                return drawn
             layers = returned
         return drawn
-
-    def layers_drawn(
-        self,
-        state: HeatPumpWaterTankState,
-        energy_kwh: float,
-        load_bucket: int = 0,
-        *,
-        rswt: float,
-    ) -> list[tuple[float, float]]:
-        """Temperature of the water drawn from the top of the storage to supply energy_kwh, and how many
-        layers the load would have drawn at rswt for the heat that water gives.
-
-        Counting layers at rswt rather than layers drawn keeps lukewarm water, which gives little heat
-        per layer and is drawn many times over, from weighing more than colder water.
-
-        Each layer drawn is returned to the bottom at RWT, so once all original layers have been drawn,
-        the returned water is drawn next, in the order it came back. Once the water drawn is too cold
-        to give any heat, the rest of energy_kwh is left uncounted: that undeliverable heat is priced
-        by the unmet-load penalty, not as water drawn below RSWT.
-        """
-        rswt_layer_kwh = self._layer_kwh_per_f() * (rswt - self.params.rwt(rswt, load_bucket))
-        if rswt_layer_kwh <= 0:
-            return []
-        return [
-            (temp, supplied_kwh / rswt_layer_kwh)
-            for temp, supplied_kwh in self._drawn_layer_heat(state, energy_kwh, load_bucket)
-        ]
