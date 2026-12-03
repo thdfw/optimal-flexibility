@@ -21,6 +21,10 @@ if TYPE_CHECKING:
     from .model import HeatPumpWaterTankModel
 
 OTHER_SIDE_MAX_WINDOW_KWH = 2.0
+# A pass through the storage that supplies less than this ends the draw. Recirculated water
+# approaches the return temperature geometrically, so without this cutoff an undeliverable
+# draw keeps going for dozens of passes until floating-point rounding stops it.
+MIN_DRAW_PASS_KWH = 1e-3
 COLDEST_TANK_TEMP_F = 70
 
 
@@ -1026,12 +1030,16 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
         energy_kwh: float,
         load_bucket: int,
     ) -> list[tuple[float, float]]:
-        """``(temperature °F, kWh supplied)`` for water drawn from the top toward ``energy_kwh``."""
+        """``(temperature °F, kWh supplied)`` for water drawn from the top toward ``energy_kwh``.
+
+        Stops after a full pass through the storage that supplies less than ``MIN_DRAW_PASS_KWH``.
+        """
         layer_kwh_per_f = self._layer_kwh_per_f()
         layers = self._temps_by_layer(state)
         drawn: list[tuple[float, float]] = []
         remaining_kwh = energy_kwh
         while remaining_kwh > 1e-9:
+            remaining_at_pass_start = remaining_kwh
             returned: list[float] = []
             for temp in layers:
                 rwt = self.params.rwt(temp, load_bucket)
@@ -1044,5 +1052,7 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
                 if remaining_kwh <= 1e-9:
                     return drawn
                 returned.append(rwt)
+            if remaining_at_pass_start - remaining_kwh < MIN_DRAW_PASS_KWH:
+                return drawn
             layers = returned
         return drawn
