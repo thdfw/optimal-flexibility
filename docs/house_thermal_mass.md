@@ -22,7 +22,24 @@ To answer this question, we need to find the split of heat between the tank and 
 
 ## Storing heat in the house
 
-By allowing the inside temperature to fluctuate above and below setpoint, the house can be used as a thermal storage. The amount of energy that can be stored in this way is of course limited by how far above and below setpoint the zones are allowed to be in our service agreement with the residents (see [Storage capacity](#storage-capacity)).
+By allowing the inside temperature to fluctuate around the setpoint, the house can be used as a thermal storage. The amount of energy that can be stored in this way is of course limited by how far above and below setpoint the zones are allowed to deviate in our service agreement with the residents.
+
+### Operating the thermostats
+
+For now, we assume the zones can only be under-heated, which happens when the supply water is below RSWT. We do not force heat calls on or off (to be explored later). This keeps the scope to what we need first: a solid replacement for the FLO's current RSWT penalty. This means that, for now, the FLO will only act on the house through the SWT (not through the thermostats).
+
+### Temperature change by zone
+
+When the house looses heat, the zones cool unevenly, since they don't all have the same RSWT and thermal mass. To get an estimate of the temperature drop each zone $i$ gets from a given house energy change, we need to fit parameters $k_i$ on past data:
+$$
+\Delta T_i = k_i \cdot \Delta Q_{house}
+$$
+
+The maximum amount of heat that can be stored in the house is the amount it can release before any zone $i$ reaches the coldest temperature it is allowed to be in.
+
+$$
+\Delta Q_{house}^{max} = \min_i \frac{\Delta T_i^{max}}{k_i}
+$$
 
 ### General
 
@@ -50,23 +67,13 @@ It is worth noting that this model neglects two consequences of the house gettin
 
 To increase the house's temperature, the distribution system must provide more heat than the load. This is most efficiently done by increasing the flow rate to constant heat call, and increasing the supply water temperature. We can therefore use the equations above to determine the amount of heat this can store in the house.
 
->Question: how do we charge the house above setpoint? Should we raise the setpoints or force heat calls?
-
-For now, we start with a conservative but simpler option: we will assume that we can only under-heat the house and not over-heat it. After a discharge, the charge is the zones being brought back to their setpoints by the thermostats.
+For now, we assume that we can only under-heat the house and not over-heat it. After a discharge, the charge is the zones being brought back to their setpoints by the thermostats in constant heat call.
 
 ### Discharging
 
-While the house's zones are above setpoint, the thermostats will issue no heat calls. During this period, the house will therefore receive no energy from the distribution system ($Q_{dist}(t)=0$ in the equations above).
+If the house's zones were ever above setpoint, the thermostats would issue no heat calls. During this period, the house would therefore receive no energy from the distribution system ($Q_{dist}(t)=0$ in the equations above).
 
-Once the zones are back at setpoint, the thermostats will start calling for heat again. If the supply water is colder than required ($SWT\leq RSWT$), the house will be in constant heat call, so we can again use the equations above to determine the heat lost by the house. Otherwise, the thermostats will keep the zones at setpoint.
-
-### Storage capacity
-
-Under the assumption that we only under-heat the house, the capacity is the heat the house can release before any zone reaches the minimum of its allowed range, $\Delta T_i^{min}$ degrees below setpoint for zone $i$. The zones cool unevenly, as they don't all have the same RSWT and thermal mass. We need to fit parameters $k_i$ on past constant heat call data, which give the temperature drop in zone $i$ per kWh released by the house:
-
-$$
-\Delta Q_{house}^{max} = \min_i \frac{\Delta T_i^{min}}{k_i}
-$$
+With the zones at or below setpoint, the thermostats will be calling for heat again. If the supply water is colder than required ($SWT\leq RSWT$), the house will be in constant heat call, so we can again use the equations above to determine the heat lost by the house. Otherwise, the thermostats will keep the zones at setpoint and there is no discharge.
 
 ## Storing heat in the water tank
 
