@@ -3,7 +3,7 @@ import json
 import subprocess
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any, Generic, Self, TypeVar
+from typing import Any, Generic, Protocol, Self, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -91,6 +91,13 @@ class Params(BaseModel):
 S = TypeVar("S", bound=State)
 A = TypeVar("A", bound=Action)
 P = TypeVar("P", bound=Params)
+
+
+class EdgeTerms(Protocol):
+    """What the graph reads from an asset's ``edge_terms``."""
+
+    @property
+    def elec_used_kwh(self) -> float: ...
 
 
 class TransitionMatrixParams(BaseModel, ABC):
@@ -187,7 +194,7 @@ class Asset(ABC, Generic[S, A, P]):
         raise NotImplementedError
 
     @abstractmethod
-    def edge_terms(self, state: S, action: A, time_step: int, mode: int = 0) -> Any:
+    def edge_terms(self, state: S, action: A, time_step: int, mode: int = 0) -> EdgeTerms:
         """The asset's cost terms for an edge that do not depend on the successor state."""
         raise NotImplementedError
 
