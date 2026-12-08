@@ -4,21 +4,13 @@ At a given point in time, the cost of producing heat with an air-to-water heat p
 
 In general, since the COP of a heat pump drops as the LWT increases, it is best to be using the coolest water temperature possible. When considering a constant thermal price, the optimal behavior is therefore to be constantly producing heat at the RSWT (the SWT that keeps all zones at setpoint when the most active one is in constant heat call).
 
-> **Question:** When storing heat for later use, do we need to produce water warmer than RSWT?
+<!-- When storing heat for later use, whether we need to produce water warmer than RSWT depends on the storage medium. To accumulate heat in the house's thermal mass, water warmer than RSWT is necessary, as the heating system must supply heat at a higher rate than the rate required to keep the inside temperature stable. When using a stratified water tank, however, this depends on the storage volume. If the tank can contain enough water at RSWT to handle the longest planned discharge, water does not need to be produced any warmer (assuming negligible tank losses). Otherwise, the tank must either be heated warmer than the RSWT, or it must be used in combination with the house's thermal mass.  -->
 
-- When storing heat using the house's thermal mass, we do: in order to raise the inside temperature, the heating system must supply heat at a *higher* rate than the rate required to keep the inside temperature stable (i.e. a rate higher than the losses to the outside).
+## The purpouse of this document
 
-- When storing heat using a stratified water tank, this depends on the tank's volume. 
-    - If the tank can contain enough water at RSWT to handle the longest planned discharge, water does not need to be produced any warmer (assuming negligible tank losses).
-    - Otherwise, the tank must either be heated warmer than the RSWT, or it must be used in combination with the house's thermal mass. 
-    
-> **Result:** When storing heat for later use, we should always start by heating the water tank to RSWT. This might not store much heat, but we pay no efficiency penalty for it.
+There is no general answer to whether the heat is best stored in the house or in the tank, as it depends on the combination of many parameters (distribution system characteristics, outside temperature, COP curve, electricity prices, etc.). Figuring out the least expensive way to store heat is the FLO's job. What it is currently missing to do this job well is a physical model of the house as a thermal storage, to replace its current RSWT penalty. This is the purpouse of this document.
 
-The natural next question is the following:
-
-> **Question:** When a full tank of RSWT water isn't sufficient for the longest planned discharge, what is the most efficient way to store the remaining heat: heating the water tank further, storing heat in the house, or a combination of both?
-
-To answer this question, we need to find the split of heat between the tank and the house that minimizes the electricity used, which roughly means producing the heat at the lowest average LWT.
+The current penalty needs to be changed. It prices each hour below RSWT on its own: it has no memory of previous hours below RSWT, and it treats the heat that was not delivered as saved. In reality, supply water below RSWT means the house is discharging: its zones cool, and the heat they lose must be given back later, at a higher SWT.
 
 ## Storing heat in the house
 
@@ -26,22 +18,9 @@ By allowing the inside temperature to fluctuate around the setpoint, the house c
 
 ### Operating the thermostats
 
-For now, we assume the zones can only be under-heated, which happens when the supply water is below RSWT. We do not force heat calls on or off (to be explored later). This keeps the scope to what we need first: a solid replacement for the FLO's current RSWT penalty. This means that, for now, the FLO will only act on the house through the SWT (not through the thermostats).
+For now, we assume the zones can only be under-heated, which happens when the supply water is below RSWT. We do not force heat calls on or off for now. This keeps the scope to what we need first: a solid replacement for the FLO's current RSWT penalty. This means that, for now, the FLO will only act on the house through the SWT (not through the thermostats).
 
-### Temperature change by zone
-
-When the house looses heat, the zones cool unevenly, since they don't all have the same RSWT and thermal mass. To get an estimate of the temperature drop each zone $i$ gets from a given house energy change, we need to fit parameters $k_i$ on past data:
-$$
-\Delta T_i = k_i \cdot \Delta Q_{house}
-$$
-
-The maximum amount of heat that can be stored in the house is the amount it can release before any zone $i$ reaches the coldest temperature it is allowed to be in.
-
-$$
-\Delta Q_{house}^{max} = \min_i \frac{\Delta T_i^{max}}{k_i}
-$$
-
-### General
+### Energy balance
 
 Over N hours, the change in energy stored inside the house's thermal mass is the sum of the hourly difference between the heat supplied by the distribution system ($Q_{dist}$) and the heat lost to the outside ($Q_{load}$).
 
@@ -61,33 +40,83 @@ Using field data, we can build a linear regression $\Delta T_{chc}(SWT) = \beta_
 
 ![Constant heat call regression](images/chc_regression.png)
 
-It is worth noting that this model neglects two consequences of the house getting warmer/colder as we use it as a thermal storage: the load will increase/decrease as the house will leak more/less to the outside; and the emitters will give off less/more heat in a warmer/colder zone for the same SWT.
-
-### Charging
-
-To increase the house's temperature, the distribution system must provide more heat than the load. This is most efficiently done by increasing the flow rate to constant heat call, and increasing the supply water temperature. We can therefore use the equations above to determine the amount of heat this can store in the house.
-
-For now, we assume that we can only under-heat the house and not over-heat it. After a discharge, the charge is the zones being brought back to their setpoints by the thermostats in constant heat call.
+It is worth noting that this model neglects two consequences of the house getting warmer/colder as we use it as a thermal storage: the load will increase/decrease as the house will leak more/less to the outside; and the emitters will give off less/more heat in a warmer/colder zone for the same SWT. Since we only under-heat the house, both effects mean the real house discharges a bit more slowly than this model predicts, which is the conservative choice.
 
 ### Discharging
 
-If the house's zones were ever above setpoint, the thermostats would issue no heat calls. During this period, the house would therefore receive no energy from the distribution system ($Q_{dist}(t)=0$ in the equations above).
+With the zones at setpoint and $SWT \geq RSWT$, the thermostats keep the zones at setpoint: the house neither stores nor releases heat.
 
-With the zones at or below setpoint, the thermostats will be calling for heat again. If the supply water is colder than required ($SWT\leq RSWT$), the house will be in constant heat call, so we can again use the equations above to determine the heat lost by the house. Otherwise, the thermostats will keep the zones at setpoint and there is no discharge.
+When $SWT < RSWT$, the zones that need it go into constant heat call but receive less heat than they lose, so the house discharges by $Q_{load} - Q_{dist,chc}(SWT)$ in that hour.
+
+The parameters $m_{chc}$ and $\Delta T_{chc}$ are fitted on periods where the house was naturally in constant heat call, i.e. operating around RSWT: the most demanding zones were calling constantly, while zones with a lower RSWT were satisfied or cycling. The model therefore already reflects the real mix of calling zones near RSWT, which is where the FLO will mostly operate. Further below RSWT, more zones start calling constantly, so more water flows through more emitters than $m_{chc}$ assumes. The house then receives more heat than the model predicts, so the model overestimates how fast the house discharges, which is the conservative choice.
+
+### Recharging
+
+Since we only under-heat the house, charging it means bringing the zones back to setpoint after a discharge. The thermostats do this by themselves as soon as $SWT > RSWT$: the zones below setpoint stay in constant heat call and receive $Q_{dist,chc}(SWT) - Q_{load}$ more heat than they lose, until they are back at setpoint.
+
+The higher the SWT, the faster the house recovers, but the lower the COP. This is where the cost of a discharge is paid: the heat that was not delivered below RSWT is not saved. It is delivered later, at a higher SWT.
+
+### House deficit
+
+To carry this through time, we track the house deficit $D(t) \geq 0$: the heat (in kWh) the house has released below setpoint and has not been given back yet. In each hour:
+
+$$
+D(t+1) =
+\begin{cases}
+D(t) + Q_{load}(t) - Q_{dist,chc}(SWT(t)) & \text{if } SWT(t) < RSWT(t) \\
+\max\big(0,\ D(t) - (Q_{dist,chc}(SWT(t)) - Q_{load}(t))\big) & \text{if } SWT(t) \geq RSWT(t)
+\end{cases}
+$$
+
+with $D(t) \leq D^{max}$ (see [Temperature change by zone](#temperature-change-by-zone)).
+
+Two remarks:
+- The deficit is tracked in energy, not in temperature. The house has recovered when the heat has been given back, not when the air is back at setpoint: the air recovers faster than the walls and floors (see below).
+- For this to be consistent, the deficit must stay constant at $SWT = RSWT$, i.e. $Q_{dist,chc}(RSWT) \approx Q_{load}$. If RSWT is computed separately from the constant heat call regression, we need to check that the two agree; otherwise the deficit will drift up or down at RSWT.
+
+### Temperature change by zone
+
+When the house loses heat, the zones cool unevenly, since they don't all have the same RSWT and thermal mass. To get an estimate of the temperature drop below setpoint each zone $i$ gets from a given house deficit, we need to fit parameters $k_i$ on past data:
+
+$$
+\Delta T_i = k_i \cdot D
+$$
+
+The maximum amount of heat that can be stored in the house is the amount it can release before any zone $i$ reaches the coldest temperature it is allowed to be in, $\Delta T_i^{max}$ degrees below setpoint:
+
+$$
+D^{max} = \Delta Q_{house}^{max} = \min_i \frac{\Delta T_i^{max}}{k_i}
+$$
+
+The $k_i$ are not the same in both directions. The house has fast thermal mass (air, furniture, surfaces) and slow thermal mass (walls, floors, structure):
+- When the house discharges, the air cools first and the slow mass follows over hours, so the temperature drop per kWh released also depends on how long the discharge lasts.
+- When the house recharges, the emitters warm the air first. The air reaches setpoint before the slow mass has recovered, so the air temperature rises faster per kWh than it fell.
+
+We therefore fit $k_i$ only on discharge episodes, ideally of the duration the FLO typically plans (a few hours). This is all we need: the $k_i$ are only used for the discharge side (the capacity $D^{max}$ and the comfort cost of a given deficit), while the deficit itself is tracked in energy.
+
+### Initial deficit
+
+The FLO needs the deficit at the start of each run. A first estimate comes from the measured zone temperatures, taking the zone that indicates the largest deficit:
+
+$$
+D(0) = \max_i \frac{\max\big(0,\ T_i^{setpoint} - T_i\big)}{k_i}
+$$
+
+This underestimates the deficit right after a recovery, when the air is back at setpoint but the slow mass is still owed heat. A more robust option is to carry $D$ over from one run to the next, using the heat actually delivered and the estimated load, and to correct it with the measured zone temperatures.
 
 ## Storing heat in the water tank
 
-Raising the temperature of the water inside the tank allows it to store more heat with the same amount of water. For a tank containing a mass $m_{tank}$ of water, and neglecting losses, the useful heat depends on the average water temperature at the start and end of the discharge:
+Raising the temperature of the water inside the tank allows it to store more heat with the same amount of water. For a tank containing a mass $m_{tank}$ of water, and neglecting losses, the useful heat depends on the average water temperature difference between the start and end of the discharge:
 
 $$
-\Delta Q_{tank} = m_{tank} \cdot c_p \cdot (\bar{T}_{start} - \bar{T}_{end})
+\Delta Q_{tank} = m_{tank} \cdot c_p \cdot \Delta \bar{T}_{tank}
 $$
 
 To get the most heat out of a given tank (and therefore maximize the potential discharge duration), we must maximize the temperature drop it sees. This temperature drop depends heavily on the discharge method (continuous hot water to the house at low flow, bursts of hot water to the house, or injection mixing). 
 
 Importantly, the useful heat grows faster than the tank's temperature: hotter water can be circulated on average more slowly in the house (either at constant low flow or in bursts), which results in colder return water temperatures.
 
-The discharge ends when the water leaving the top of the tank falls below RSWT. Stirring the tank makes the top temperature drop below RSWT sooner than when it is fully stratified, and the heat left inside can't be used to heat the house until the heat pump turns on again.
+The tank alone keeps the house at setpoint until the water leaving the top of the tank falls below RSWT. Past that point, the tank can still give heat to the house, but less than the house loses: the house discharges alongside the tank (see the previous section). Stirring the tank makes the top temperature drop below RSWT sooner than when it is fully stratified, so the house starts discharging sooner.
 
 >Result: To store heat in hot water using the lowest possible temperatures, we must determine the discharge method that maximizes the temperature drop seen by the tank. This means preserving stratification as much as possible, as well as minimizing the temperature of the water coming back to the tank.
 
@@ -96,15 +125,7 @@ Depending on the characteristics of the building (e.g., emitter sizing and pump 
 - Infrequent bursts of hot water sent directly to the house: the water cools while it sits in the emitters between calls. This works best with emitters that hold a lot of water and short calls.
 - A mixing valve: blends return water into the supply to lower its temperature. Set to RSWT with full flow through the house, it usually gives the warmest return of the three. Set as a cap above RSWT, or paired with a slower pump, it can still give a cold return.
 
-The FLO already has a way of knowing about this but it is computationally expensive and imprecise. would be actually quite easier to use a mixing valve or a slowed down dist pump. Or find a method to better determine the RWT.
-
-## Once the tank is at RSWT, is it more efficient to charge the house or the tank first? 
-
-Let's say we need to store for 5 hours at 3 kWh load, so 15 kWh.
-
-- How much heat can we store in the house within the given comfort constraints?
-- How hot must the SWT be to heat the house to store 15 kWh? Depends on the house's DeltaT curve
-- How hot must the tanks be to store 15 kWh?
+The FLO already has what it takes to model different RWT based on the SWT and load. This is more compute during the building of the transition matrix but doesn't change the size of the graph being built in real time. The main disadvantage is more that it isn't that accurate (it is hard to predict RWT today). Controlling the discharge with a mixing valve or a slowed-down distribution pump would make the RWT easier to predict.
 
 <!-- ## Other thoughts
 
