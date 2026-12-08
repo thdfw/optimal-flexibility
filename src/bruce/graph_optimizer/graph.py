@@ -129,8 +129,7 @@ class Graph(Generic[S, A, P]):
                         weight * self.asset.cost_to_successor(terms, node.state, next_state, action, time_step)
                         for next_state, weight in zip(next_states, weights, strict=True)
                     )
-                    elec_used_kwh = self.asset.elec_used_kwh(node.state, action, time_step)
-                    edge = Edge(node, heads, weights, cost, action, elec_used_kwh)
+                    edge = Edge(node, heads, weights, cost, action, terms.elec_used_kwh)
                     self.edges[node].append(edge)
                     if time_step <= 1:
                         self.bid_edges[node].append(edge)
