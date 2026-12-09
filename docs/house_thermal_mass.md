@@ -61,18 +61,17 @@ The higher the SWT, the faster the house recovers, but the lower the COP. This i
 To carry this through time, we track the house deficit $D(t) \geq 0$: the heat (in kWh) the house has released below setpoint and has not been given back yet. In each hour:
 
 $$
-D(t+1) =
-\begin{cases}
-D(t) + Q_{load}(t) - Q_{dist,chc}(SWT(t)) & \text{if } SWT(t) < RSWT(t) \\
-\max\big(0,\ D(t) - (Q_{dist,chc}(SWT(t)) - Q_{load}(t))\big) & \text{if } SWT(t) \geq RSWT(t)
-\end{cases}
+D(t+1) = \min\Big(D^{max},\ \max\big(0,\ D(t) + Q_{load}(t) - Q_{dist,chc}(SWT(t))\big)\Big)
 $$
 
-with $D(t) \leq D^{max}$ (see [Temperature change by zone](#temperature-change-by-zone)).
+The deficit grows when the distribution system can't keep up with the load, and shrinks when it can deliver more. The $\max(0, \cdot)$ covers the case where the house is at setpoint and the SWT is warm enough: the thermostats then stop calling constantly, the house receives exactly $Q_{load}$, and the deficit stays at zero.
 
-Two remarks:
+The $\min(D^{max}, \cdot)$ keeps the deficit within the comfort band (see [Temperature change by zone](#temperature-change-by-zone)), but it must not be free. Physically, the house keeps cooling past $D^{max}$; capping the deficit without a cost would let the FLO run with cold water indefinitely once at $D^{max}$, which is the "free energy" problem the deficit is meant to remove. The heat clipped by the cap, $\max\big(0,\ D(t) + Q_{load}(t) - Q_{dist,chc}(SWT(t)) - D^{max}\big)$, is therefore charged as unmet load, at a cost high enough that the FLO only does this when no action can avoid it (e.g. the heat pump can't keep up). We cap and charge rather than forbid these transitions, so that the FLO still has a path when every action exceeds $D^{max}$.
+
+Three remarks:
 - The deficit is tracked in energy, not in temperature. The house has recovered when the heat has been given back, not when the air is back at setpoint: the air recovers faster than the walls and floors (see below).
-- For this to be consistent, the deficit must stay constant at $SWT = RSWT$, i.e. $Q_{dist,chc}(RSWT) \approx Q_{load}$. If RSWT is computed separately from the constant heat call regression, we need to check that the two agree; otherwise the deficit will drift up or down at RSWT.
+- This equation does not use RSWT: the deficit stops growing at the SWT where $Q_{dist,chc}(SWT) = Q_{load}$, which is the RSWT implied by the constant heat call regression. The FLO uses RSWT elsewhere too, so it must use this same value. Otherwise the deficit will grow or shrink while the rest of the FLO thinks the house is exactly at RSWT.
+- $Q_{dist,chc}$ assumes the zones are in constant heat call. Inside a single hour, the zones can get back to setpoint before the hour is over and stop calling constantly; the $\max(0, \cdot)$ caps the deficit at zero in that case, which is enough at hourly resolution.
 
 ### Temperature change by zone
 
