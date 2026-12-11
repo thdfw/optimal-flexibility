@@ -6,11 +6,20 @@ In general, since the COP of a heat pump drops as the LWT increases, it is best 
 
 <!-- When storing heat for later use, whether we need to produce water warmer than RSWT depends on the storage medium. To accumulate heat in the house's thermal mass, water warmer than RSWT is necessary, as the heating system must supply heat at a higher rate than the rate required to keep the inside temperature stable. When using a stratified water tank, however, this depends on the storage volume. If the tank can contain enough water at RSWT to handle the longest planned discharge, water does not need to be produced any warmer (assuming negligible tank losses). Otherwise, the tank must either be heated warmer than the RSWT, or it must be used in combination with the house's thermal mass.  -->
 
-## The purpouse of this document
+## The purpose of this document
 
-There is no general answer to whether the heat is best stored in the house or in the tank, as it depends on the combination of many parameters (distribution system characteristics, outside temperature, COP curve, electricity prices, etc.). Figuring out the least expensive way to store heat is the FLO's job. What it is currently missing to do this job well is a physical model of the house as a thermal storage, to replace its current RSWT penalty. This is the purpouse of this document.
+There is no general answer to whether the heat is best stored in the house or in the tank, as it depends on the combination of many parameters (distribution system characteristics, outside temperature, COP curve, electricity prices, etc.). Figuring out the least expensive way to store heat is the FLO's job. What it is currently missing to do this job well is a physical model of the house as a thermal storage, to replace its current penalties. This is the purpose of this document.
 
-The current penalty needs to be changed. It prices each hour below RSWT on its own: it has no memory of previous hours below RSWT, and it treats the heat that was not delivered as saved. In reality, supply water below RSWT means the house is discharging: its zones cool, and the heat they lose must be given back later, at a higher SWT.
+### Why the current penalties are not good
+
+- The **stability penalty** prevents the FLO from reacting to real-time prices. Variations in the house's energy use must be handled without it: since forecast errors are negatively correlated from one hour to the next, the next forecast can be improved by adding the previous hour's error times a tuned constant. This remains a question because an increased load isn't necessarily noise, it can also be a setpoint increase or a window opened by the building occupants. We could for example decide to remove the previous hour's error when we notice a setpoint change, but there is nothing we can do for a true load increase like an opened window. Also, the negative correlation from one hour to the next is not systematic, sometimes it is low for two hours, then high for two hours for example.
+- The **RSWT penalty** grows with the horizon, so the FLO regularly chooses to underheat. This is only not a disaster because of the stability penalty.
+
+A uniform price below RSWT would be better, but still misses two things:
+- The cost should increase as the house's thermal mass drains (comfort).
+- The heat not delivered below RSWT is not saved: the zones cool, and the heat must be given back later, at a higher SWT. This deficit is a debt. If it is not repaid, it is "free energy" that the FLO will take, chronically underheating the house.
+
+The FLO therefore needs a model of the house's thermal mass.
 
 ## Storing heat in the house
 
@@ -18,25 +27,25 @@ By allowing the inside temperature to fluctuate around the setpoint, the house c
 
 ### Operating the thermostats
 
-For now, we assume the zones can only be under-heated, which happens when the supply water is below RSWT. We do not force heat calls on or off for now. This keeps the scope to what we need first: a solid replacement for the FLO's current RSWT penalty. This means that, for now, the FLO will only act on the house through the SWT (not through the thermostats).
+For now, we assume the zones can only be under-heated, which happens when the supply water is below RSWT. We do not force heat calls on or off for now. This keeps the scope to what we need first: a solid replacement for the FLO's current RSWT penalty. This means that, for now, the FLO will not act on the house on thermostats, but only through the SWT, which it controls through the tank state. The zones we act on are therefore always in constant heat call, either under-heated (SWT < RSWT) or heated back up (SWT > RSWT), which we have good data on.
 
 ### Energy balance
 
-Over N hours, the change in energy stored inside the house's thermal mass is the sum of the hourly difference between the heat supplied by the distribution system ($Q_{dist}$) and the heat lost to the outside ($Q_{load}$).
+In each hour, the heat released by the house's thermal mass is the difference between the heat lost to the outside ($Q_{load}$) and the heat supplied by the distribution system ($Q_{dist}$):
 
 $$
-\Delta Q_{house} = \sum_{t=0}^{N-1} \big(Q_{dist}(t) - Q_{load}(t)\big)
+\Delta Q_{house}(t) = Q_{load}(t) - Q_{dist}(t)
 $$
 
 During an hour in constant heat call ("chc"), the heat supplied by the distribution system is given by:
 
 $$
-Q_{dist, chc}(t) = m_{chc} \cdot c_p \cdot \Delta T_{chc}(SWT(t))
+Q_{dist, chc}(SWT) = m_{chc} \cdot c_p \cdot \Delta T_{chc}(SWT)
 $$
 
 Where $m_{chc}$ is the mass of water circulated through the distribution system during an hour in constant heat call (in kg/h), $c_p$ is the heat capacity of water (in kWh/kg/K), and $\Delta T_{chc}$ is the temperature drop in constant heat call (in K), as a function of the SWT.
 
-Using field data, we can build a linear regression $\Delta T_{chc}(SWT) = \beta_0 + \beta_1 \cdot SWT$ that accurately models the temperature drop as a function of the SWT (see the figure below for an example).
+Using field data from hours in constant heat call (max zone heat call fraction above 0.9), we can build a linear regression $\Delta T_{chc}(SWT) = \beta_0 + \beta_1 \cdot SWT$ that accurately models the temperature drop as a function of the SWT (see the figure below for an example).
 
 ![Constant heat call regression](images/chc_regression.png)
 
@@ -58,20 +67,28 @@ The higher the SWT, the faster the house recovers, but the lower the COP. This i
 
 ### House deficit
 
-To carry this through time, we track the house deficit $D(t) \geq 0$: the heat (in kWh) the house has released below setpoint and has not been given back yet. In each hour:
+To carry this through time, we track the house deficit $D(t) \geq 0$ throughout the FLO's graph: the heat (in kWh) the house has released below setpoint and has not been given back yet. In each hour, the house releases:
 
 $$
-D(t+1) = \min\Big(D^{max},\ \max\big(0,\ D(t) + Q_{load}(t) - Q_{dist,chc}(SWT(t))\big)\Big)
+\Delta Q_{house}(t, SWT) = Q_{load}(t) - Q_{dist,chc}(SWT)
+$$
+
+and the deficit becomes:
+
+$$
+D(t+1) = \min\Big(D^{max},\ \max\big(0,\ D(t) + \Delta Q_{house}(t, SWT(t))\big)\Big)
 $$
 
 The deficit grows when the distribution system can't keep up with the load, and shrinks when it can deliver more. The $\max(0, \cdot)$ covers the case where the house is at setpoint and the SWT is warm enough: the thermostats then stop calling constantly, the house receives exactly $Q_{load}$, and the deficit stays at zero.
 
-The $\min(D^{max}, \cdot)$ keeps the deficit within the comfort band (see [Temperature change by zone](#temperature-change-by-zone)), but it must not be free. Physically, the house keeps cooling past $D^{max}$; capping the deficit without a cost would let the FLO run with cold water indefinitely once at $D^{max}$, which is the "free energy" problem the deficit is meant to remove. The heat clipped by the cap, $\max\big(0,\ D(t) + Q_{load}(t) - Q_{dist,chc}(SWT(t)) - D^{max}\big)$, is therefore charged as unmet load, at a cost high enough that the FLO only does this when no action can avoid it (e.g. the heat pump can't keep up). We cap and charge rather than forbid these transitions, so that the FLO still has a path when every action exceeds $D^{max}$.
+The $\min(D^{max}, \cdot)$ keeps the deficit within the comfort band (see [Temperature change by zone](#temperature-change-by-zone)), but it must not be free. Physically, the house keeps cooling past $D^{max}$; capping the deficit without a cost would let the FLO run with cold water indefinitely once at $D^{max}$, which is the "free energy" problem the deficit is meant to remove. The heat clipped by the cap, $\max\big(0,\ D(t) + \Delta Q_{house}(t, SWT(t)) - D^{max}\big)$, is therefore charged as unmet load, at a cost high enough that the FLO only does this when no action can avoid it (e.g. the heat pump can't keep up). We cap and charge rather than forbid these transitions, so that the FLO still has a path when every action exceeds $D^{max}$.
 
 Three remarks:
 - The deficit is tracked in energy, not in temperature. The house has recovered when the heat has been given back, not when the air is back at setpoint: the air recovers faster than the walls and floors (see below).
 - This equation does not use RSWT: the deficit stops growing at the SWT where $Q_{dist,chc}(SWT) = Q_{load}$, which is the RSWT implied by the constant heat call regression. The FLO uses RSWT elsewhere too, so it must use this same value. Otherwise the deficit will grow or shrink while the rest of the FLO thinks the house is exactly at RSWT.
 - $Q_{dist,chc}$ assumes the zones are in constant heat call. Inside a single hour, the zones can get back to setpoint before the hour is over and stop calling constantly; the $\max(0, \cdot)$ caps the deficit at zero in that case, which is enough at hourly resolution.
+
+Adding $D$ as a state makes the FLO's graph 3–4x (assuming we need only 3-4 discrete states for the house's thermal mass) bigger, which we are ready to accept.
 
 ### Temperature change by zone
 
@@ -84,8 +101,10 @@ $$
 The maximum amount of heat that can be stored in the house is the amount it can release before any zone $i$ reaches the coldest temperature it is allowed to be in, $\Delta T_i^{max}$ degrees below setpoint:
 
 $$
-D^{max} = \Delta Q_{house}^{max} = \min_i \frac{\Delta T_i^{max}}{k_i}
+D^{max} = \min_i \frac{\Delta T_i^{max}}{k_i}
 $$
+
+Below $D^{max}$, the deficit also carries a comfort cost that increases as the house drains, through the zone temperature drops $\Delta T_i$.
 
 The $k_i$ are not the same in both directions. The house has fast thermal mass (air, furniture, surfaces) and slow thermal mass (walls, floors, structure):
 - When the house discharges, the air cools first and the slow mass follows over hours, so the temperature drop per kWh released also depends on how long the discharge lasts.
@@ -120,9 +139,9 @@ The tank alone keeps the house at setpoint until the water leaving the top of th
 >Result: To store heat in hot water using the lowest possible temperatures, we must determine the discharge method that maximizes the temperature drop seen by the tank. This means preserving stratification as much as possible, as well as minimizing the temperature of the water coming back to the tank.
 
 Depending on the characteristics of the building (e.g., emitter sizing and pump speeds), maximizing the temperature drop seen by the tank means finding the best of the following alternatives:
-- A slowed-down distribution pump: a constant, low flow of hot water. The most dependable way to get a cold return, as long as every radiator or zone still gets enough heat. We can find that mass flow rate based on MCPDT
-- Infrequent bursts of hot water sent directly to the house: the water cools while it sits in the emitters between calls. This works best with emitters that hold a lot of water and short calls.
-- A mixing valve: blends return water into the supply to lower its temperature. Set to RSWT with full flow through the house, it usually gives the warmest return of the three. Set as a cap above RSWT, or paired with a slower pump, it can still give a cold return.
+- Infrequent bursts of hot water sent directly to the house (the current method): the water cools while it sits in the emitters between calls. This works best with emitters that hold a lot of water and short calls.
+- A slowed-down distribution pump: a constant, low flow of hot water. The most dependable way to get a cold return, as long as every radiator or zone still gets enough heat. We can find that mass flow rate based on MCPDT.
+- Injection mixing: blends return water into the supply to lower its temperature. Set to RSWT with full flow through the house, it usually gives the warmest return of the three. Set as a cap above RSWT, or paired with a slower pump, it can still give a cold return.
 
 The FLO already has what it takes to model different RWT based on the SWT and load. This is more compute during the building of the transition matrix but doesn't change the size of the graph being built in real time. The main disadvantage is more that it isn't that accurate (it is hard to predict RWT today). Controlling the discharge with a mixing valve or a slowed-down distribution pump would make the RWT easier to predict.
 
