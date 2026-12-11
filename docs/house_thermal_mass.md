@@ -114,13 +114,21 @@ We therefore fit $k_i$ only on discharge episodes, ideally of the duration the F
 
 ### Initial deficit
 
-The FLO needs the deficit at the start of each run. A first estimate comes from the measured zone temperatures, taking the zone that indicates the largest deficit:
+The FLO receives the deficit at the start of each run as a parameter, $D(0)$. It cannot be read from the zone temperatures alone: right after a recovery, the air is back at setpoint but the slow mass is still owed heat, so the debt would be erased.
+
+Instead, the caller carries $D$ over from one hour to the next, using the heat actually delivered:
 
 $$
-D(0) = \max_i \frac{\max\big(0,\ T_i^{setpoint} - T_i\big)}{k_i}
+D_{carried} = \min\Big(D^{max},\ \max\big(0,\ D_{prev} + Q_{load}^{est} - Q_{dist}^{measured}\big)\Big)
 $$
 
-This underestimates the deficit right after a recovery, when the air is back at setpoint but the slow mass is still owed heat. A more robust option is to carry $D$ over from one run to the next, using the heat actually delivered and the estimated load, and to correct it with the measured zone temperatures.
+The zone temperatures can only raise this estimate, catching a house colder than the model thinks:
+
+$$
+D(0) = \max\Big(D_{carried},\ \max_i \frac{\max\big(0,\ T_i^{setpoint} - T_i\big)}{k_i}\Big)
+$$
+
+Errors in $Q_{load}^{est}$ can make $D$ drift. To prevent this, $D$ is reset to 0 when no zone has been in constant heat call for a full hour: the thermostats are then satisfied, so the house is not owed heat.
 
 ## Storing heat in the water tank
 
