@@ -165,20 +165,6 @@ def params_from_request(
         raise TypeError(f"bruce answers flo.tuning.bruce, not {tuning.type_name}")
     sensors = request.tanks_modeled * request.temp_sensors_per_tank
     hours = [m / 60 for m in request.step_duration_minutes]
-    # The previous path starts at the slot that cleared; this request starts
-    # at the slot after it. Its step 0 is behind us, its store at the end of
-    # step 0 is the store now, and its plan from step 1 on lines up with
-    # this request's steps for the stability penalty.
-    previous = request.previous_optimal_path
-    previous_plan_kwh: list[float] | None = None
-    previous_storage_kwh: float | None = None
-    if previous is not None:
-        previous_hours = [m / 60 for m in previous.step_duration_minutes]
-        previous_plan_kwh = [
-            w * h / 1000
-            for w, h in zip(previous.hp_avg_w_list[1:], previous_hours[1:], strict=True)
-        ]
-        previous_storage_kwh = previous.store_wh_list[0] / 1000
     return HeatPumpWaterTankParams(
         horizon=len(hours),
         start_unix_s=request.start_unix_s,
@@ -214,15 +200,6 @@ def params_from_request(
         heat_pump_mode_tracking_enabled=experimental_knob_or(tuning, "HeatPumpModeTrackingEnabled", bool, True),
         short_cycle_penalty_enabled=tuning.short_cycle_penalty_enabled,
         short_cycle_penalty_weight=tuning.short_cycle_penalty_weight,
-        stability_penalty_enabled=tuning.stability_penalty_enabled,
-        stability_penalty_weight=tuning.stability_penalty_weight,
-        stability_penalty_decay=tuning.stability_penalty_decay,
-        stability_penalty_threshold_kwh=tuning.stability_penalty_threshold_kwh,
-        stability_penalty_threshold_price_mwh=tuning.stability_penalty_threshold_price_mwh,
-        stability_penalty_horizon_hours=tuning.stability_penalty_horizon_hours,
-        previous_plan_hp_kwh_el_list=previous_plan_kwh,
-        previous_estimate_storage_kwh_now=previous_storage_kwh,
-        previous_estimate_elec_price_mwh_now=request.previous_estimate_elec_usd_mwh_now,
         terminal_cost_enabled=tuning.terminal_cost_enabled,
         terminal_cost_end_window_hours=tuning.terminal_cost_end_window_hours,
         hp_currently_on=request.hp_currently_on,
@@ -311,7 +288,6 @@ def path_words(graph: Graph, request: FloParams, first: Edge) -> PathWords:
     thermocline2: list[int] = []
     rswt: list[float] = []
     unmet_load: list[float] = []
-    stability: list[float] = []
     short_cycle: list[float] = []
     comfort: list[float] = []
     steps_cost = 0.0
@@ -333,7 +309,6 @@ def path_words(graph: Graph, request: FloParams, first: Edge) -> PathWords:
         rswt.append(asset.rswt_penalty(start, end, edge.action, t))
         unmet_load.append(asset.unmet_load_penalty(start, end, edge.action, t) + clipped_heat_cost)
         comfort.append(comfort_cost)
-        stability.append(asset.stability_penalty(t, edge.elec_used_kwh))
         short_cycle.append(asset.short_cycle_penalty(start, edge.action, t, edge.tail.mode))
     n = len(hp_avg_w)
     terminal_node = steps[n - 1][1]
@@ -357,7 +332,8 @@ def path_words(graph: Graph, request: FloParams, first: Edge) -> PathWords:
         ),
         penalties=FloPathPenaltiesBruce(
             rswt_penalty_usd_list=rswt,
-            stability_penalty_usd_list=stability,
+            # The stability penalty is gone; the word still carries its list.
+            stability_penalty_usd_list=[0.0] * n,
             short_cycle_penalty_usd_list=short_cycle,
             terminal_cost_usd=terminal_cost,
             terminal_cost_empty_store_usd=asset.terminal_cost_full(),

@@ -33,7 +33,6 @@ class HeatPumpWaterTankEdgeTerms(NamedTuple):
 
     elec_used_kwh: float
     energy_cost: float
-    stability_penalty: float
     short_cycle_penalty: float
     rswt_layers: list[tuple[float, float]]
     deliverable_kwh: float
@@ -45,7 +44,6 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
         super().__init__(params)
         self._refresh_horizon_median_elec_price_kwh()
         self._refresh_max_heat_price_kwh()
-        self._compute_difference_with_plans()
         self._available_actions_cache: list[
             dict[tuple[int, int], tuple[tuple[HeatPumpWaterTankAction, int], ...]]
         ] = []
@@ -58,7 +56,6 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
         logger.info(json.dumps(self.params.model_dump(mode="json"), separators=(",", ":")))
         self._refresh_horizon_median_elec_price_kwh()
         self._refresh_max_heat_price_kwh()
-        self._compute_difference_with_plans()
         self._fill_to_full_action_by_state = {}
         self._build_available_actions_cache()
         self._deficit_levels_kwh = self.get_deficit_levels_kwh()
@@ -913,7 +910,6 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
         return HeatPumpWaterTankEdgeTerms(
             elec_used_kwh=elec_used_kwh,
             energy_cost=self.params.elec_price_mwh[time_step] / 1000 * elec_used_kwh,
-            stability_penalty=self.stability_penalty(time_step, elec_used_kwh),
             short_cycle_penalty=self.short_cycle_penalty(state, action, time_step, mode),
             rswt_layers=self._rswt_layers(drawn, state, action, time_step),
             deliverable_kwh=sum(supplied for _, supplied in drawn),
@@ -931,7 +927,6 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
         if self._rswt_applies(state, next_state, action, time_step):
             cost += self._rswt_shortfall_penalty(terms.rswt_layers, time_step)
         cost += self._unmet_load_value(state, next_state, action, time_step, terms.deliverable_kwh)
-        cost += terms.stability_penalty
         cost += terms.short_cycle_penalty
         return cost
 
@@ -975,70 +970,6 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
             self._horizon_median_elec_price_kwh
             * self.params.short_cycle_penalty_weight
             * (1.0 - fraction)
-        )
-
-    def _compute_difference_with_plans(self):
-        current_node_energy = HeatPumpWaterTankState.build(
-            top_temp=self.params.initial_top_temp,
-            middle_temp=self.params.initial_middle_temp,
-            bottom_temp=self.params.initial_bottom_temp,
-            thermocline1=self.params.initial_thermocline1,
-            thermocline2=self.params.initial_thermocline2,
-            params=self.params,
-        ).energy
-        if self.params.previous_estimate_storage_kwh_now is not None:
-            self.storage_difference_with_plan_kwh = round(abs(current_node_energy - self.params.previous_estimate_storage_kwh_now), 2)
-        if self.params.previous_estimate_elec_price_mwh_now is not None:
-            self.first_hour_price_difference_mwh = round(
-                abs(self.params.elec_price_mwh[0] - self.params.previous_estimate_elec_price_mwh_now),
-                2,
-            )
-
-    def stability_penalty(self, time_step: int, hp_kwh_el: float) -> float:
-        if not self.params.stability_penalty_enabled:
-            return 0
-        
-        if (
-            self.params.previous_plan_hp_kwh_el_list is None
-            or self.params.previous_estimate_storage_kwh_now is None
-            or self.params.previous_estimate_elec_price_mwh_now is None
-        ):
-            return 0
-
-        previous_plan = self.params.previous_plan_hp_kwh_el_list
-        if time_step >= len(previous_plan):
-            return 0
-
-        elapsed_hours = sum(self.params.timestep_duration_hours[:time_step])
-        if elapsed_hours >= self.params.stability_penalty_horizon_hours:
-            return 0
-
-        if self.storage_difference_with_plan_kwh >= self.params.stability_penalty_threshold_kwh:
-            return 0
-
-        if self.first_hour_price_difference_mwh >= self.params.stability_penalty_threshold_price_mwh:
-            return 0
-
-        duration_of_this_time_step = self.params.timestep_duration_hours[time_step]
-        duration_of_first_time_step = self.params.timestep_duration_hours[0]
-
-        if time_step == 0:
-            previous_plan_for_this_time_step = previous_plan[0]
-        else:
-            previous_plan_for_this_time_step = (
-                (
-                    (duration_of_this_time_step - duration_of_first_time_step) * previous_plan[time_step-1]
-                    + duration_of_first_time_step * previous_plan[time_step]
-                ) / duration_of_this_time_step
-            )
-
-        weight = self.params.stability_penalty_weight
-        decay = self.params.stability_penalty_decay
-        return (
-            self._horizon_median_elec_price_kwh
-            * weight
-            * decay**elapsed_hours
-            * abs(hp_kwh_el - previous_plan_for_this_time_step)
         )
 
     def rswt_penalty(

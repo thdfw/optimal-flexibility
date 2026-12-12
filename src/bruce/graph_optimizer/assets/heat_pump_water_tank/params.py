@@ -66,17 +66,6 @@ class HeatPumpWaterTankParams(Params):
     short_cycle_penalty_enabled: bool = False
     short_cycle_penalty_weight: float = 6.0
 
-    # Plan stability penalty
-    stability_penalty_enabled: bool = True
-    stability_penalty_weight: float = 0.5
-    stability_penalty_decay: float = 0.75
-    stability_penalty_threshold_kwh: float = 10.0
-    stability_penalty_threshold_price_mwh: float = 15.0
-    stability_penalty_horizon_hours: int = 20
-    previous_plan_hp_kwh_el_list: list[float] | None = None
-    previous_estimate_storage_kwh_now: float | None = None
-    previous_estimate_elec_price_mwh_now: float | None = None
-
     # Terminal cost
     terminal_cost_enabled: bool = True
     terminal_cost_end_window_hours: int = 24
@@ -180,7 +169,8 @@ class HeatPumpWaterTankParams(Params):
         if intercept is None or coeff is None or mass_flow is None:
             raise ValueError("chc_heat_kwh requires the chc parameters")
         delta_t_f = max(0.0, intercept + coeff * swt_f)
-        return mass_flow * hours * 4.187 / 3600 * delta_t_f * 5 / 9
+        # 4.184 kJ/kg/K as the scada's heating_curve.rswt_f, so that the chc heat at its RSWT is its load.
+        return mass_flow * hours * 4.184 / 3600 * delta_t_f * 5 / 9
 
     def delta_T(self, swt: float) -> float:
         return self.hp_constant_lift_f

@@ -179,7 +179,6 @@ def graph_plot_data(graph: HpGraph) -> dict[str, Any]:
     sp_stored_energy: list[float] = []
     sp_rswt_penalty: list[float] = []
     sp_unmet_load_penalty: list[float] = []
-    sp_stability_penalty: list[float] = []
     sp_short_cycle_penalty: list[float] = []
 
     path_nodes, path_edges = _path_nodes_and_edges(graph, initial_node)
@@ -193,7 +192,6 @@ def graph_plot_data(graph: HpGraph) -> dict[str, Any]:
                 sp_hp_heat_out_kw.append(_hp_heat_out_kwh(asset, last_edge.tail.state, last_edge.action, t) / dt)
             sp_rswt_penalty.append(0.0)
             sp_unmet_load_penalty.append(0.0)
-            sp_stability_penalty.append(0.0)
             sp_short_cycle_penalty.append(0.0)
         else:
             edge = path_edges[i]
@@ -206,8 +204,6 @@ def graph_plot_data(graph: HpGraph) -> dict[str, Any]:
             sp_unmet_load_penalty.append(
                 asset.unmet_load_penalty(node.state, next_state, edge.action, t)
             )
-            hp_kwh_el = asset.elec_used_kwh(node.state, edge.action, t)
-            sp_stability_penalty.append(asset.stability_penalty(t, hp_kwh_el))
             sp_short_cycle_penalty.append(
                 asset.short_cycle_penalty(node.state, edge.action, t, node.mode)
             )
@@ -297,7 +293,6 @@ def graph_plot_data(graph: HpGraph) -> dict[str, Any]:
 
     rswt_vals = [float(v) for v in sp_rswt_penalty[:-1]]
     unmet_vals = [float(v) for v in sp_unmet_load_penalty[:-1]]
-    stab_vals = [float(v) for v in sp_stability_penalty[:-1]]
     short_vals = [float(v) for v in sp_short_cycle_penalty[:-1]]
     sp_time_mid = [
         step_starts[t] + timedelta(hours=params.timestep_duration_hours[t] / 2.0)
@@ -324,8 +319,6 @@ def graph_plot_data(graph: HpGraph) -> dict[str, Any]:
         push_penalty("RSWT penalty", "rgba(255,127,14,0.7)", rswt_vals)
     if params.unmet_load_penalty_enabled:
         push_penalty("Unmet load penalty", "rgba(214,39,40,0.7)", unmet_vals)
-    if params.stability_penalty_enabled:
-        push_penalty("Stability penalty", "rgba(148,103,189,0.7)", stab_vals)
     if params.short_cycle_penalty_enabled:
         push_penalty("Short-cycle penalty", "rgba(23,190,207,0.7)", short_vals)
     if params.terminal_cost_enabled:
@@ -340,8 +333,6 @@ def graph_plot_data(graph: HpGraph) -> dict[str, Any]:
         per_series_max.append(max(rswt_vals, default=0.0))
     if params.unmet_load_penalty_enabled:
         per_series_max.append(max(unmet_vals, default=0.0))
-    if params.stability_penalty_enabled:
-        per_series_max.append(max(stab_vals, default=0.0))
     if params.short_cycle_penalty_enabled:
         per_series_max.append(max(short_vals, default=0.0))
     if params.terminal_cost_enabled:
@@ -353,8 +344,6 @@ def graph_plot_data(graph: HpGraph) -> dict[str, Any]:
             total += rswt_vals[i]
         if params.unmet_load_penalty_enabled:
             total += unmet_vals[i]
-        if params.stability_penalty_enabled:
-            total += stab_vals[i]
         if params.short_cycle_penalty_enabled:
             total += short_vals[i]
         if params.terminal_cost_enabled:
@@ -430,7 +419,6 @@ def plot_graph_results(
     sp_stored_energy: list[float] = []
     sp_rswt_penalty: list[float] = []
     sp_unmet_load_penalty: list[float] = []
-    sp_stability_penalty: list[float] = []
     sp_short_cycle_penalty: list[float] = []
     sp_comfort_cost: list[float] = []
     sp_house_kw: list[float] = []
@@ -450,7 +438,6 @@ def plot_graph_results(
                 sp_hp_heat_out_kw.append(_hp_heat_out_kwh(asset, last_edge.tail.state, last_edge.action, t) / dt)
             sp_rswt_penalty.append(0.0)
             sp_unmet_load_penalty.append(0.0)
-            sp_stability_penalty.append(0.0)
             sp_short_cycle_penalty.append(0.0)
             sp_comfort_cost.append(0.0)
         else:
@@ -464,8 +451,6 @@ def plot_graph_results(
             sp_unmet_load_penalty.append(
                 asset.unmet_load_penalty(node.state, next_state, edge.action, t)
             )
-            hp_kwh_el = asset.elec_used_kwh(node.state, edge.action, t)
-            sp_stability_penalty.append(asset.stability_penalty(t, hp_kwh_el))
             sp_short_cycle_penalty.append(
                 asset.short_cycle_penalty(node.state, edge.action, t, node.mode)
             )
@@ -665,7 +650,6 @@ def plot_graph_results(
     bar_width_penalty_days = [timedelta(hours=params.timestep_duration_hours[t]) * 0.9 for t in range(params.horizon)]
     rswt_vals = sp_rswt_penalty[:-1]
     unmet_vals = sp_unmet_load_penalty[:-1]
-    stab_vals = sp_stability_penalty[:-1]
     short_vals = sp_short_cycle_penalty[:-1]
     comfort_vals = sp_comfort_cost[:-1]
     terminal_vals = [0.0] * len(sp_time_mid)
@@ -695,17 +679,6 @@ def plot_graph_results(
             label="Unmet load penalty",
         )
         stack_bottom = [b + v for b, v in zip(stack_bottom, unmet_vals)]
-    if params.stability_penalty_enabled:
-        ax[2].bar(
-            sp_time_mid,
-            stab_vals,
-            bottom=stack_bottom,
-            width=bar_width_penalty_days,
-            color="tab:purple",
-            alpha=0.7,
-            label="Stability penalty",
-        )
-        stack_bottom = [b + v for b, v in zip(stack_bottom, stab_vals)]
     if params.short_cycle_penalty_enabled:
         ax[2].bar(
             sp_time_mid,
@@ -758,8 +731,6 @@ def plot_graph_results(
         per_series_max.append(max(rswt_vals, default=0.0))
     if params.unmet_load_penalty_enabled:
         per_series_max.append(max(unmet_vals, default=0.0))
-    if params.stability_penalty_enabled:
-        per_series_max.append(max(stab_vals, default=0.0))
     if params.short_cycle_penalty_enabled:
         per_series_max.append(max(short_vals, default=0.0))
     if deficit_on:
@@ -774,8 +745,6 @@ def plot_graph_results(
             total += rswt_vals[i]
         if params.unmet_load_penalty_enabled:
             total += unmet_vals[i]
-        if params.stability_penalty_enabled:
-            total += stab_vals[i]
         if params.short_cycle_penalty_enabled:
             total += short_vals[i]
         if deficit_on:

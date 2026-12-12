@@ -148,10 +148,9 @@ def test_bytes_boundary(recommendation: FloRecommendation) -> None:
     assert reply.store_state_list == recommendation.store_state_list
 
 
-def test_the_previous_path_lines_up_from_its_second_step() -> None:
-    """The previous path starts at the slot that cleared, the request at the
-    slot after: the plan bruce compares against starts at the path's step 1,
-    and the store it expected now is the store at the end of step 0."""
+def test_the_previous_path_no_longer_changes_the_plan(recommendation: FloRecommendation) -> None:
+    """The stability penalty is gone: the previous path the request carries is
+    not read, and the penalty's list is all zeros."""
     request = oak_request()
     previous = FloOptimalPath(
         start_unix_s=request.start_unix_s - 3600,
@@ -160,10 +159,11 @@ def test_the_previous_path_lines_up_from_its_second_step() -> None:
         store_wh_list=[180000, 185000, 182000],
     )
     request = request.model_copy(update={"previous_optimal_path": previous, "previous_estimate_elec_usd_mwh_now": 89.0})
-    params = params_from_request(request)
-    assert params.previous_plan_hp_kwh_el_list == [4.5, 0.0]
-    assert params.previous_estimate_storage_kwh_now == 180.0
-    assert params.previous_estimate_elec_price_mwh_now == 89.0
+    again = recommend(request)
+    assert again.pq_pairs == recommendation.pq_pairs
+    assert again.optimal_path_list == recommendation.optimal_path_list
+    assert again.path_penalties_list is not None
+    assert all(x == 0 for word in again.path_penalties_list for x in word.stability_penalty_usd_list)
 
 
 def test_thermoclines_map_onto_the_tunings_layers() -> None:

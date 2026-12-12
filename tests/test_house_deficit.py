@@ -63,7 +63,7 @@ def test_deficit_enabled_requires_chc_params() -> None:
 def test_chc_heat_kwh() -> None:
     params = _params(**DEFICIT_ON)
     # 1000 kg/h over 1 h, delta T = -24.556 + 0.305 * 120 = 12.044 °F
-    assert params.chc_heat_kwh(120.0, 1.0) == pytest.approx(1000 * 4.187 / 3600 * 12.044 * 5 / 9)
+    assert params.chc_heat_kwh(120.0, 1.0) == pytest.approx(1000 * 4.184 / 3600 * 12.044 * 5 / 9)
     assert params.chc_heat_kwh(50.0, 1.0) == 0.0
 
 
@@ -237,7 +237,7 @@ PEAK_HOURS = range(4, 8)
 B_HORIZON = 12
 B_LOAD = 6.0
 B_DEFICIT_MAX = 6.0
-B_MASS_FLOW = B_LOAD * 3600 / (4.187 * (-24.556 + 0.305 * 120) * 5 / 9)
+B_MASS_FLOW = B_LOAD * 3600 / (4.184 * (-24.556 + 0.305 * 120) * 5 / 9)
 
 
 class _Step(NamedTuple):
@@ -263,7 +263,6 @@ def _plan(deficit: bool, prices: tuple[float, ...] = tuple(PEAK), **overrides: o
         "initial_bottom_temp": 110,
         "initial_thermocline1": 3,
         "initial_thermocline2": 6,
-        "stability_penalty_enabled": False,
     }
     if deficit:
         values.update(

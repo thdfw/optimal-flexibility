@@ -23,7 +23,6 @@ class Node(Generic[S]):
         self.deficit = deficit
         self.pathcost = 1e9
         self.best_edge: Edge[S, Any] | None = None
-        self.shortest_path_elec: list[float] = []
 
     def __repr__(self):
         deficit = f"|D{self.deficit}" if self.deficit else ""
@@ -153,7 +152,6 @@ class Graph(Generic[S, A, P]):
 
     def find_shortest_path(self) -> None:
         self._time_and_log(self._find_shortest_path, "Found shortest path")
-        self._populate_shortest_path_elec()
 
     def _find_shortest_path(self) -> None:
         for time_step in range(self.N - 1, -1, -1):
@@ -204,18 +202,6 @@ class Graph(Generic[S, A, P]):
             steps.append((edge, head))
             edge = head.best_edge
         return steps
-
-    def _populate_shortest_path_elec(self) -> None:
-        if not hasattr(self, "nodes") or 1 not in self.nodes:
-            return
-        path_steps = getattr(self.params, "stability_penalty_horizon_hours", self.N)
-        path_steps = min(int(path_steps), self.N)
-        for node in self.nodes[1]:
-            node.shortest_path_elec = []
-            if node.best_edge is None:
-                continue
-            for edge, _ in self.rollout(node.best_edge, max_steps=path_steps):
-                node.shortest_path_elec.append(round(edge.elec_used_kwh, 1))
 
     def find_initial_node(self) -> Node[S]:
         closest = self.asset.closest_state(self.asset.initial_state())
