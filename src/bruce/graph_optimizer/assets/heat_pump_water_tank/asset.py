@@ -51,6 +51,8 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
         ] = []
         self._fill_to_full_action_by_state: dict[int, HeatPumpWaterTankAction | None] = {}
         self._build_available_actions_cache()
+        self._deficit_levels_kwh = self.get_deficit_levels_kwh()
+        self._swt_cache: dict[tuple[int, int, int], float] = {}
 
     def on_params_updated(self) -> None:
         logger.info(json.dumps(self.params.model_dump(mode="json"), separators=(",", ":")))
@@ -59,6 +61,8 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
         self._compute_difference_with_plans()
         self._fill_to_full_action_by_state = {}
         self._build_available_actions_cache()
+        self._deficit_levels_kwh = self.get_deficit_levels_kwh()
+        self._swt_cache = {}
 
     @staticmethod
     def _median_kwh(prices_kwh: list[float]) -> float:
@@ -454,13 +458,159 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
             return 1
         return 1 if self.params.hp_currently_on else 0
 
+    def get_deficit_levels_kwh(self) -> list[float]:
+        # 0, step, 2*step, ..., deficit_max_kwh (see docs/house_thermal_mass.md).
+        # With the deficit off the graph keeps only level 0, so it is unchanged.
+        d_max = self.params.deficit_max_kwh
+        if not self.params.deficit_enabled or d_max is None:
+            return [0.0]
+        step = self.params.deficit_step_kwh
+        levels = [i * step for i in range(int(d_max / step + 1e-9) + 1)]
+        if d_max - levels[-1] > 1e-9:
+            levels.append(d_max)
+        return levels
+
+    def next_deficit_kwh(self, deficit_kwh: float, action: HeatPumpWaterTankAction, time_step: int) -> float:
+        """D' = D + (load - house heat) / rho, in distribution kWh, before clipping to [0, D_max]."""
+        house = action.house_heat_kwh
+        if house is None:
+            return deficit_kwh
+        return deficit_kwh + (self.params.load_kwh[time_step] - house) / self.params.rho
+
+    def deficit_successors(
+        self,
+        state: HeatPumpWaterTankState,
+        deficit_index: int,
+        action: HeatPumpWaterTankAction,
+        time_step: int,
+    ) -> list[tuple[int, float]]:
+        """The two deficit levels around D', weighted so that their average is D' (as the tank
+        states are, see docs/two-node-transitions.md). D' is clipped to [0, D_max] first."""
+        levels = self._deficit_levels_kwh
+        if len(levels) == 1:
+            return [(0, 1.0)]
+        target = self.next_deficit_kwh(levels[deficit_index], action, time_step)
+        target = min(max(target, levels[0]), levels[-1])
+        upper = next(i for i, level in enumerate(levels) if level >= target - 1e-9)
+        if abs(levels[upper] - target) < 1e-9:
+            return [(upper, 1.0)]
+        lower = upper - 1
+        upper_weight = (target - levels[lower]) / (levels[upper] - levels[lower])
+        return [(lower, 1 - upper_weight), (upper, upper_weight)]
+
+    def deficit_cost(
+        self,
+        state: HeatPumpWaterTankState,
+        deficit_index: int,
+        action: HeatPumpWaterTankAction,
+        time_step: int,
+    ) -> float:
+        """Cost of the deficit on an edge: the heat clipped at D_max plus the comfort cost."""
+        return self.clipped_heat_cost(deficit_index, action, time_step) + self.comfort_cost(
+            deficit_index, action, time_step
+        )
+
+    def clipped_heat_cost(self, deficit_index: int, action: HeatPumpWaterTankAction, time_step: int) -> float:
+        """The heat clipped at D_max, charged as unmet load: the house keeps cooling past D_max,
+        so capping the deficit must not be free (see docs/house_thermal_mass.md)."""
+        if not self.params.deficit_enabled or not self.params.unmet_load_penalty_enabled:
+            return 0.0
+        levels = self._deficit_levels_kwh
+        clipped_kwh = max(0.0, self.next_deficit_kwh(levels[deficit_index], action, time_step) - levels[-1])
+        # The deficit is in distribution kWh; unmet load is priced in heat pump thermal kWh.
+        return self.params.unmet_load_penalty_weight * self._max_heat_price_kwh * self.params.rho * clipped_kwh
+
+    def comfort_cost(self, deficit_index: int, action: HeatPumpWaterTankAction, time_step: int) -> float:
+        """Discomfort of the deficit D' reached at the end of the step, for the step's duration:
+        w * p_max * rho * D'^2 / D_max per hour. Quadratic, so that small deficits are almost
+        free and the FLO keeps a margin below D_max. Holding one more kWh at D_max for an hour
+        costs 2w times the max heat price. D' is the exact (clipped) deficit, not its levels."""
+        weight = self.params.comfort_cost_weight
+        if not self.params.deficit_enabled or weight == 0:
+            return 0.0
+        levels = self._deficit_levels_kwh
+        d_max = levels[-1]
+        d = min(max(self.next_deficit_kwh(levels[deficit_index], action, time_step), 0.0), d_max)
+        hours = self.params.timestep_duration_hours[time_step]
+        return weight * self._max_heat_price_kwh * self.params.rho * d * d / d_max * hours
+
+    def initial_deficit_index(self) -> int:
+        levels = self.get_deficit_levels_kwh()
+        return min(range(len(levels)), key=lambda i: abs(levels[i] - self.params.initial_deficit_kwh))
+
     def get_available_actions(
         self,
         state: HeatPumpWaterTankState,
         time_step: int,
         mode: int = 0,
+        deficit: int = 0,
     ) -> list[tuple[HeatPumpWaterTankAction, int]]:
-        return list(self._available_actions_cache[time_step][(state.index, mode)])
+        """The cached actions assume the house takes the load. With the deficit on, the house
+        takes ``_house_heat_kwh`` instead: the off and on actions shift by the difference, so the
+        heat pump still makes zero or its max, and fill-to-full keeps its target. Each action
+        returned carries the house heat of its edge."""
+        cached = self._available_actions_cache[time_step][(state.index, mode)]
+        if not self.params.deficit_enabled:
+            return list(cached)
+        deficit_kwh = self._deficit_levels_kwh[deficit]
+        load = self.params.load_kwh[time_step]
+        fill = self._fill_to_full_action_by_state.get(state.index)
+        available: list[tuple[HeatPumpWaterTankAction, int]] = []
+        seen: set[tuple[int, int]] = set()
+        for action, next_mode in cached:
+            house = self._house_heat_kwh(state, action, time_step, deficit_kwh)
+            if fill is not None and action.index == fill.index:
+                index = action.index
+            else:
+                shifted = np.array([action.heat_to_store_kwh + load - house])
+                index = int(self._discrete_heat_to_store_index(shifted)[0])
+            if (index, next_mode) in seen:
+                continue
+            seen.add((index, next_mode))
+            available.append((self.action_space[index].model_copy(update={"house_heat_kwh": house}), next_mode))
+        return available
+
+    def edge_swt_f(self, state: HeatPumpWaterTankState, action: HeatPumpWaterTankAction, time_step: int) -> float:
+        """Supply water temperature the house sees in the step (°F).
+
+        Heat pump running: its expected leaving-water temperature. Tank discharging: the
+        kWh-weighted temperature of the water drawn from the top, which gives the edge's
+        constant heat call heat exactly since that heat is linear in SWT.
+        """
+        variant = self.transition_variant(state, action, time_step)
+        key = (state.index, action.index, variant)
+        cached = self._swt_cache.get(key)
+        if cached is not None:
+            return cached
+        if action.heat_to_store_kwh >= 0:
+            swt = self.expected_lwt_f(state, action.heat_to_store_kwh)
+        else:
+            drawn = self._discharge_drawn(state, action, time_step)
+            supplied = sum(kwh for _, kwh in drawn)
+            swt = sum(temp * kwh for temp, kwh in drawn) / supplied if supplied > 0 else state.top_temp
+        self._swt_cache[key] = swt
+        return swt
+
+    def _house_heat_kwh(
+        self,
+        state: HeatPumpWaterTankState,
+        action: HeatPumpWaterTankAction,
+        time_step: int,
+        deficit_kwh: float,
+    ) -> float:
+        """Heat the house takes in the step, in heat pump thermal kWh like ``load_kwh``.
+
+        In constant heat call the house takes rho * Q_dist,chc(SWT), but never more than the load
+        plus the deficit it is owed (rho * D, the deficit being in distribution kWh): once at
+        setpoint, the thermostats stop calling constantly.
+        """
+        load = self.params.load_kwh[time_step]
+        if not self.params.deficit_enabled:
+            return load
+        rho = self.params.rho
+        dt = self.params.timestep_duration_hours[time_step]
+        chc = rho * self.params.chc_heat_kwh(self.edge_swt_f(state, action, time_step), dt)
+        return max(0.0, min(chc, load + rho * deficit_kwh))
 
     def allow_transition(
         self,
@@ -500,7 +650,8 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
         action: HeatPumpWaterTankAction,
         time_step: int,
     ) -> float:
-        load = self.params.load_kwh[time_step]
+        house = action.house_heat_kwh
+        load = self.params.load_kwh[time_step] if house is None else house
         losses = self._losses_kwh(state, time_step)
         return max(0.0, load + losses + action.heat_to_store_kwh)
 
@@ -612,6 +763,16 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
         else:
             usable_gap = max(0.0, e_max - self.usable_energy_kwh(state, rswt))
         return p_ref / cop_bar * usable_gap
+
+    def terminal_deficit_cost(self, deficit_index: int) -> float:
+        """The deficit left at the end of the horizon, repaid at the tank's terminal price of heat.
+
+        The deficit is in distribution kWh; the heat pump makes rho times that.
+        """
+        if not self.params.terminal_cost_enabled or not self.params.deficit_enabled:
+            return 0.0
+        p_ref, cop_bar = self._terminal_end_window_stats()
+        return p_ref / cop_bar * self.params.rho * self._deficit_levels_kwh[deficit_index]
 
     def terminal_cost_full(self) -> float:
         return self.terminal_node_cost(None)
@@ -899,7 +1060,8 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
         action: HeatPumpWaterTankAction,
         time_step: int,
     ) -> bool:
-        if not self.params.rswt_penalty_enabled:
+        # The house deficit replaces the RSWT penalty.
+        if not self.params.rswt_penalty_enabled or self.params.deficit_enabled:
             return False
         if action.heat_to_store_kwh >= 0 or self.params.load_kwh[time_step] <= 0:
             return False

@@ -119,6 +119,35 @@ def experimental_knob_or[K: (bool, float, int)](
     return experimental_knob(tuning, key, kind)
 
 
+def deficit_params(tuning: FloTuningBruce) -> dict[str, float | bool]:
+    """The house deficit's knobs (docs/house_thermal_mass.md), from the tuning's
+    ``Experimental`` dict. Without ``DeficitEnabled`` the deficit is off and
+    nothing else is read. With it on, the chc regression, rho and the deficit's
+    max are required (the LTN copies the first two from its heating.curve, so
+    the FLO models the same curve as the RSWT it sends); the initial deficit,
+    the levels' step and the comfort weight default as bruce's params do."""
+    if not experimental_knob_or(tuning, "DeficitEnabled", bool, False):
+        return {}
+    defaults = HeatPumpWaterTankParams.model_fields
+    return {
+        "deficit_enabled": True,
+        "chc_delta_t_intercept_f": experimental_knob(tuning, "ChcDeltaTInterceptF", float),
+        "chc_delta_t_swt_coeff": experimental_knob(tuning, "ChcDeltaTSwtCoeff", float),
+        "chc_mass_flow_kg_h": experimental_knob(tuning, "ChcMassFlowKgH", float),
+        "rho": experimental_knob(tuning, "Rho", float),
+        "deficit_max_kwh": experimental_knob(tuning, "DeficitMaxKwh", float),
+        "initial_deficit_kwh": experimental_knob_or(
+            tuning, "InitialDeficitKwh", float, defaults["initial_deficit_kwh"].default
+        ),
+        "deficit_step_kwh": experimental_knob_or(
+            tuning, "DeficitStepKwh", float, defaults["deficit_step_kwh"].default
+        ),
+        "comfort_cost_weight": experimental_knob_or(
+            tuning, "ComfortCostWeight", float, defaults["comfort_cost_weight"].default
+        ),
+    }
+
+
 def params_from_request(
     request: FloParams,
     *,
@@ -211,6 +240,7 @@ def params_from_request(
         oat_f=list(request.oat_f_list),
         hp_forced_on_steps=list(hp_forced_on_steps or []),
         hp_forced_off_steps=list(hp_forced_off_steps or []),
+        **deficit_params(tuning),
     )
 
 
@@ -283,6 +313,7 @@ def path_words(graph: Graph, request: FloParams, first: Edge) -> PathWords:
     unmet_load: list[float] = []
     stability: list[float] = []
     short_cycle: list[float] = []
+    comfort: list[float] = []
     steps_cost = 0.0
     steps = graph.rollout(first, max_steps=len(hours))
     for h, (edge, head) in zip(hours, steps):
@@ -290,7 +321,9 @@ def path_words(graph: Graph, request: FloParams, first: Edge) -> PathWords:
         start = edge.tail.state
         end = head.state
         hp_avg_w.append(round(edge.elec_used_kwh / h * 1000))
-        steps_cost += asset.cost(start, end, edge.action, t, edge.tail.mode)
+        clipped_heat_cost = asset.clipped_heat_cost(edge.tail.deficit, edge.action, t)
+        comfort_cost = asset.comfort_cost(edge.tail.deficit, edge.action, t)
+        steps_cost += asset.cost(start, end, edge.action, t, edge.tail.mode) + clipped_heat_cost + comfort_cost
         store_wh.append(round(float(end.energy) * 1000))
         top_f.append(round(end.top_temp))
         middle_f.append(round(end.middle_temp))
@@ -298,11 +331,13 @@ def path_words(graph: Graph, request: FloParams, first: Edge) -> PathWords:
         thermocline1.append(end.thermocline1)
         thermocline2.append(end.thermocline2)
         rswt.append(asset.rswt_penalty(start, end, edge.action, t))
-        unmet_load.append(asset.unmet_load_penalty(start, end, edge.action, t))
+        unmet_load.append(asset.unmet_load_penalty(start, end, edge.action, t) + clipped_heat_cost)
+        comfort.append(comfort_cost)
         stability.append(asset.stability_penalty(t, edge.elec_used_kwh))
         short_cycle.append(asset.short_cycle_penalty(start, edge.action, t, edge.tail.mode))
     n = len(hp_avg_w)
-    terminal_cost = asset.terminal_node_cost(steps[n - 1][1].state)
+    terminal_node = steps[n - 1][1]
+    terminal_cost = asset.terminal_node_cost(terminal_node.state) + asset.terminal_deficit_cost(terminal_node.deficit)
     return PathWords(
         path=FloOptimalPath(
             start_unix_s=request.start_unix_s,
@@ -327,7 +362,7 @@ def path_words(graph: Graph, request: FloParams, first: Edge) -> PathWords:
             terminal_cost_usd=terminal_cost,
             terminal_cost_empty_store_usd=asset.terminal_cost_full(),
             path_cost_usd=steps_cost + terminal_cost,
-            experimental={"UnmetLoadPenaltyUsdList": unmet_load},
+            experimental={"UnmetLoadPenaltyUsdList": unmet_load, "ComfortCostUsdList": comfort},
         ),
     )
 

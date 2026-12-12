@@ -341,3 +341,102 @@ def test_forced_on_steps_run_at_the_heat_pumps_maximum() -> None:
     for solved in again.optimal_path_list:
         watts = solved.hp_avg_w_list[0]
         assert abs(watts - derated) <= 40, watts
+
+
+# The house deficit (docs/house_thermal_mass.md), its knobs in Experimental.
+# The chc mass flow makes the chc heat at the request's RSWT (120 F) its load (6 kWh).
+DEFICIT_KNOBS: dict[str, object] = {
+    "DeficitEnabled": True,
+    "ChcDeltaTInterceptF": -24.556,
+    "ChcDeltaTSwtCoeff": 0.305,
+    "ChcMassFlowKgH": 771,
+    "Rho": 1.2,
+    "DeficitMaxKwh": 4.0,
+    "InitialDeficitKwh": 2.0,
+    "DeficitStepKwh": 2.0,
+    "ComfortCostWeight": 0.3,
+}
+
+
+def deficit_request(**knobs: object) -> FloParams:
+    request = oak_request()
+    assert isinstance(request.tuning, FloTuningBruce)
+    request.tuning.experimental.update({**DEFICIT_KNOBS, **knobs})
+    return request
+
+
+def test_the_deficit_is_off_without_its_key() -> None:
+    params = params_from_request(oak_request())
+    assert params.deficit_enabled is False
+    assert params.rswt_penalty_enabled is True
+
+
+def test_the_deficit_knobs_are_read_from_experimental() -> None:
+    params = params_from_request(deficit_request())
+    assert params.deficit_enabled is True
+    assert (params.chc_delta_t_intercept_f, params.chc_delta_t_swt_coeff) == (-24.556, 0.305)
+    assert params.chc_mass_flow_kg_h == 771.0 and isinstance(params.chc_mass_flow_kg_h, float)
+    assert (params.rho, params.deficit_max_kwh, params.initial_deficit_kwh) == (1.2, 4.0, 2.0)
+    assert (params.deficit_step_kwh, params.comfort_cost_weight) == (2.0, 0.3)
+
+
+def test_the_optional_deficit_knobs_default_as_the_params_do() -> None:
+    request = deficit_request()
+    assert isinstance(request.tuning, FloTuningBruce)
+    for key in ("InitialDeficitKwh", "DeficitStepKwh", "ComfortCostWeight"):
+        request.tuning.experimental.pop(key)
+    params = params_from_request(request)
+    assert (params.initial_deficit_kwh, params.deficit_step_kwh, params.comfort_cost_weight) == (0.0, 1.0, 0.1)
+
+
+@pytest.mark.parametrize("key", ["ChcDeltaTInterceptF", "ChcDeltaTSwtCoeff", "ChcMassFlowKgH", "Rho", "DeficitMaxKwh"])
+def test_a_required_deficit_knob_missing_is_refused_by_name(key: str) -> None:
+    request = deficit_request()
+    assert isinstance(request.tuning, FloTuningBruce)
+    request.tuning.experimental.pop(key)
+    with pytest.raises(ValueError, match=key):
+        params_from_request(request)
+
+
+@pytest.fixture(scope="module")
+def deficit_recommendation() -> FloRecommendation:
+    return recommend(deficit_request())
+
+
+def test_a_deficit_request_bids_like_any_other(deficit_recommendation: FloRecommendation) -> None:
+    pairs = deficit_recommendation.pq_pairs
+    assert pairs[0].price_x1000 == 2000 * 1000 and pairs[0].quantity_x1000 == 0
+    assert len(pairs) >= 2
+    prices = [p.price_x1000 for p in pairs]
+    assert prices == sorted(prices, reverse=True) and len(set(prices)) == len(prices)
+    quantities = [p.quantity_x1000 for p in pairs]
+    assert quantities == sorted(quantities)
+    assert deficit_recommendation.path_penalties_list is not None
+    for pair, path, charged in zip(
+        pairs, deficit_recommendation.optimal_path_list, deficit_recommendation.path_penalties_list, strict=True
+    ):
+        assert path.hp_avg_w_list[0] == pair.quantity_x1000
+        assert len(path.hp_avg_w_list) == HORIZON
+        # The deficit replaces the RSWT penalty; its comfort cost is echoed in experimental.
+        assert all(x == 0 for x in charged.rswt_penalty_usd_list)
+        comfort = charged.experimental["ComfortCostUsdList"]
+        assert len(comfort) == HORIZON and all(x >= 0 for x in comfort)
+
+
+def test_a_deficit_bid_at_the_forecast_price_is_the_shortest_path() -> None:
+    from bruce.graph_optimizer import Graph
+    from bruce.graph_optimizer.assets.heat_pump_water_tank import HeatPumpWaterTankAsset
+
+    params = params_from_request(deficit_request())
+    graph = Graph(HeatPumpWaterTankAsset(params))
+    assert len(graph.asset.get_deficit_levels_kwh()) == 3
+    graph.find_shortest_path()
+    initial = graph.find_initial_node()
+    assert initial.deficit == 1
+    assert initial.best_edge is not None
+    planned_kwh = max(0.0, initial.best_edge.elec_used_kwh)
+    forecast = params.elec_price_mwh[0]
+    pairs = graph.generate_bid(forecast_price_mwh=forecast)
+    # Pair i holds for prices in (price_{i+1}, price_i].
+    at_forecast = [p for p in pairs if p.price_mwh >= forecast][-1]
+    assert at_forecast.quantity_kwh == pytest.approx(planned_kwh)
