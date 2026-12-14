@@ -142,7 +142,7 @@ $$
 D(0) = \max\Big(D_{carried},\ \max_i \frac{\max\big(0,\ T_i^{setpoint} - T_i\big)}{k_i}\Big)
 $$
 
-Errors in $Q_{load}^{est}$ can make $D$ drift. To prevent this, $D$ is reset to 0 when no zone has been in constant heat call for a full hour: the thermostats are then satisfied, so the house is not owed heat.
+Errors in $Q_{load}^{est}$ can make $D$ drift. To prevent this, $D$ is reset to 0 when every zone has been in heat call less than 80% of the last 15 minutes: the thermostats are then satisfied, so the house is not owed heat. A zone that is owed heat is below setpoint and calls constantly.
 
 ## Storing heat in the water tank
 
