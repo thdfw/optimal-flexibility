@@ -112,13 +112,17 @@ $$
 D^{max} = \min_i \frac{\Delta T_i^{max}}{k_i}
 $$
 
-Below $D^{max}$, a comfort cost keeps a margin against model errors, so that the FLO does not sit at $D^{max}$. Each hour, it charges the deficit $D'$ reached at the end of the hour:
+Below $D^{max}$, a comfort cost charges, each hour, the deficit $D'$ reached at the end of the hour:
 
 $$
-C_{comfort} = w \cdot p^{max} \cdot \frac{D'^2}{D^{max}}
+C_{comfort} = p^{max} \cdot \Big(v \cdot D' + w \cdot \frac{D'^2}{D^{max}}\Big)
 $$
 
-where $p^{max}$ is the max price of heat over the horizon (as for unmet load). It is quadratic, so small deficits are almost free while the last kWh before $D^{max}$ are expensive: holding one more kWh at $D^{max}$ for an hour costs $2w \cdot p^{max}$. We start with $w = 0.1$.
+where $p^{max}$ is the max price of heat over the horizon (as for unmet load). It has two terms:
+- The linear term, the holding cost, keeps the house's thermal mass a buffer rather than storage the FLO plans on. The FLO cannot tell a plan from an emergency, since it applies the same costs on every run; what differs is the alternative. When it plans ahead, it can store the heat in the tank at a cheap hour instead; when the load turned out higher than forecast in the middle of an expensive period, its only alternative is the heat pump at peak prices. Borrowing a kWh from the house for $h$ hours costs $h \cdot v \cdot p^{max}$, more than storing it in the tank ahead but less than making it at peak, so the FLO fills the tank first and borrows from the house only when the tank cannot cover the load. Without this term, the first kWh of deficit would be almost free, and the FLO would always plan to borrow a little. The one case it does not separate is a tank that is full and a peak longer than it can cover: the plan then counts on the house, as in an emergency, but this does not keep it from charging the tank.
+- The quadratic term keeps a margin against model errors, so that the FLO does not sit at $D^{max}$: holding one more kWh at $D^{max}$ for an hour costs $2w \cdot p^{max}$ more.
+
+We start with $v = 0.1$ and $w = 0.1$.
 
 The $k_i$ are not the same in both directions. The house has fast thermal mass (air, furniture, surfaces) and slow thermal mass (walls, floors, structure):
 - When the house discharges, the air cools first and the slow mass follows over hours, so the temperature drop per kWh released also depends on how long the discharge lasts.

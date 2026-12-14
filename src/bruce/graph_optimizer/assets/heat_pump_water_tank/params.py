@@ -53,9 +53,13 @@ class HeatPumpWaterTankParams(Params):
     chc_mass_flow_kg_h: float | None = None
     deficit_max_kwh: float | None = None
     deficit_step_kwh: float = 1.0
-    # Comfort cost per hour: comfort_cost_weight * max heat price * D^2 / deficit_max_kwh.
-    # Keeps a margin below deficit_max_kwh; holding one more kWh at the max for an hour costs
-    # 2 * comfort_cost_weight times the max heat price.
+    # Comfort cost per hour: max heat price * (deficit_holding_cost_weight * D
+    # + comfort_cost_weight * D^2 / deficit_max_kwh). The linear term keeps the house a buffer
+    # rather than storage the FLO plans on: borrowing a kWh for h hours costs
+    # h * deficit_holding_cost_weight times the max heat price. The quadratic term keeps a
+    # margin below deficit_max_kwh: holding one more kWh at the max for an hour costs
+    # 2 * comfort_cost_weight more.
+    deficit_holding_cost_weight: float = 0.1
     comfort_cost_weight: float = 0.1
 
     # Unmet load penalty
@@ -149,6 +153,8 @@ class HeatPumpWaterTankParams(Params):
             raise ValueError(f"deficit_step_kwh must be positive, got {self.deficit_step_kwh}")
         if self.comfort_cost_weight < 0:
             raise ValueError(f"comfort_cost_weight must be >= 0, got {self.comfort_cost_weight}")
+        if self.deficit_holding_cost_weight < 0:
+            raise ValueError(f"deficit_holding_cost_weight must be >= 0, got {self.deficit_holding_cost_weight}")
         if not self.deficit_enabled:
             return self
         required = ("chc_delta_t_intercept_f", "chc_delta_t_swt_coeff", "chc_mass_flow_kg_h", "deficit_max_kwh")

@@ -186,7 +186,7 @@ def test_heat_clipped_at_deficit_max_is_charged_as_unmet_load() -> None:
 
 
 def test_comfort_cost_is_quadratic_in_the_deficit_reached() -> None:
-    asset = HeatPumpWaterTankAsset(_params(**DEFICIT_ON, comfort_cost_weight=0.2))
+    asset = HeatPumpWaterTankAsset(_params(**DEFICIT_ON, comfort_cost_weight=0.2, deficit_holding_cost_weight=0.0))
     state = _uniform_state(asset, 100)
     action = _off_action(asset, state, 0)
     d = asset.next_deficit_kwh(0.0, action, 0)
@@ -196,10 +196,24 @@ def test_comfort_cost_is_quadratic_in_the_deficit_reached() -> None:
     # Past D_max the comfort cost stops at its value at D_max; the clipped heat takes over.
     at_max = _off_action(asset, state, 3)
     assert asset.comfort_cost(3, at_max, 0) == pytest.approx(0.2 * asset._max_heat_price_kwh * 2.5)
-    off = HeatPumpWaterTankAsset(_params(**DEFICIT_ON, comfort_cost_weight=0.0))
+    off = HeatPumpWaterTankAsset(_params(**DEFICIT_ON, comfort_cost_weight=0.0, deficit_holding_cost_weight=0.0))
     state = _uniform_state(off, 100)
     assert off.comfort_cost(0, _off_action(off, state, 0), 0) == 0.0
     assert HeatPumpWaterTankAsset(_params()).params.comfort_cost_weight > 0
+
+
+def test_the_holding_cost_is_linear_in_the_deficit_reached() -> None:
+    """Even the first kWh borrowed from the house costs something: v * p_max per kWh and hour."""
+    asset = HeatPumpWaterTankAsset(_params(**DEFICIT_ON, comfort_cost_weight=0.0, deficit_holding_cost_weight=0.3))
+    state = _uniform_state(asset, 100)
+    action = _off_action(asset, state, 0)
+    d = asset.next_deficit_kwh(0.0, action, 0)
+    assert 0 < d < 2.5
+    assert asset.comfort_cost(0, action, 0) == pytest.approx(0.3 * asset._max_heat_price_kwh * d)
+    both = HeatPumpWaterTankAsset(_params(**DEFICIT_ON, comfort_cost_weight=0.2, deficit_holding_cost_weight=0.3))
+    p_max = both._max_heat_price_kwh
+    assert both.comfort_cost(0, action, 0) == pytest.approx(p_max * (0.3 * d + 0.2 * d * d / 2.5))
+    assert HeatPumpWaterTankAsset(_params()).params.deficit_holding_cost_weight > 0
 
 
 def test_deficit_left_at_the_end_is_charged() -> None:
@@ -311,3 +325,13 @@ def test_flat_prices_do_not_leave_the_house_underheated() -> None:
     held = [s.deficit_kwh for s in flat[:-2]]
     assert min(held[2:]) < 0.5
     assert max(held) < B_DEFICIT_MAX - 1
+
+
+def test_the_house_is_a_buffer_not_storage_when_the_tank_can_cover_the_peak() -> None:
+    # A one hour peak the tank can carry: without the holding cost the plan still borrows from
+    # the house (the first kWh are almost free); with it, the tank does it all.
+    one_hour_peak = tuple([40.0] * 4 + [500.0] + [40.0] * 7)
+    _, free = _plan(True, one_hour_peak, deficit_holding_cost_weight=0.0)
+    _, held = _plan(True, one_hour_peak)
+    assert max(s.deficit_kwh for s in free) > 0.3
+    assert max(s.deficit_kwh for s in held) < 1e-6

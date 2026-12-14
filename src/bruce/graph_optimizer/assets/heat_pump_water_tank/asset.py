@@ -518,17 +518,23 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
 
     def comfort_cost(self, deficit_index: int, action: HeatPumpWaterTankAction, time_step: int) -> float:
         """Discomfort of the deficit D' reached at the end of the step, for the step's duration:
-        w * p_max * D'^2 / D_max per hour. Quadratic, so that small deficits are almost
-        free and the FLO keeps a margin below D_max. Holding one more kWh at D_max for an hour
-        costs 2w times the max heat price. D' is the exact (clipped) deficit, not its levels."""
+        p_max * (v * D' + w * D'^2 / D_max) per hour.
+
+        The linear term (v, the holding cost) makes even the first kWh cost something, so that
+        the FLO fills the tank first and borrows from the house only when the tank cannot do it:
+        a buffer for loads above the forecast, not storage to plan on. Borrowing a kWh for h
+        hours costs h * v times the max heat price. The quadratic term (w) keeps a margin below
+        D_max: holding one more kWh at D_max for an hour costs 2w more. D' is the exact
+        (clipped) deficit, not its levels."""
+        holding = self.params.deficit_holding_cost_weight
         weight = self.params.comfort_cost_weight
-        if not self.params.deficit_enabled or weight == 0:
+        if not self.params.deficit_enabled or (holding == 0 and weight == 0):
             return 0.0
         levels = self._deficit_levels_kwh
         d_max = levels[-1]
         d = min(max(self.next_deficit_kwh(levels[deficit_index], action, time_step), 0.0), d_max)
         hours = self.params.timestep_duration_hours[time_step]
-        return weight * self._max_heat_price_kwh * d * d / d_max * hours
+        return self._max_heat_price_kwh * (holding * d + weight * d * d / d_max) * hours
 
     def initial_deficit_index(self) -> int:
         levels = self.get_deficit_levels_kwh()

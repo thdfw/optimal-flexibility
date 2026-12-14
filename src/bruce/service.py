@@ -125,7 +125,7 @@ def deficit_params(tuning: FloTuningBruce) -> dict[str, float | bool]:
     nothing else is read. With it on, the chc regression, rho and the deficit's
     max are required (the LTN copies the first two from its heating.curve, so
     the FLO models the same curve as the RSWT it sends); the initial deficit,
-    the levels' step and the comfort weight default as bruce's params do.
+    the levels' step and the comfort cost's two weights default as bruce's params do.
 
     The knobs are in distribution kWh, as the scada measures them; bruce works in
     heat pump thermal kWh, like the load. Rho is applied here, once: the chc mass
@@ -150,6 +150,9 @@ def deficit_params(tuning: FloTuningBruce) -> dict[str, float | bool]:
         ),
         "comfort_cost_weight": experimental_knob_or(
             tuning, "ComfortCostWeight", float, defaults["comfort_cost_weight"].default
+        ),
+        "deficit_holding_cost_weight": experimental_knob_or(
+            tuning, "DeficitHoldingCostWeight", float, defaults["deficit_holding_cost_weight"].default
         ),
     }
 

@@ -355,6 +355,7 @@ DEFICIT_KNOBS: dict[str, object] = {
     "InitialDeficitKwh": 2.0,
     "DeficitStepKwh": 2.0,
     "ComfortCostWeight": 0.3,
+    "DeficitHoldingCostWeight": 0.2,
 }
 
 
@@ -381,7 +382,7 @@ def test_the_deficit_knobs_are_read_from_experimental() -> None:
     assert params.deficit_max_kwh == pytest.approx(4.0 * 1.2)
     assert params.initial_deficit_kwh == pytest.approx(2.0 * 1.2)
     assert params.deficit_step_kwh == pytest.approx(2.0 * 1.2)
-    assert params.comfort_cost_weight == 0.3
+    assert (params.comfort_cost_weight, params.deficit_holding_cost_weight) == (0.3, 0.2)
 
 
 def test_the_chc_heat_at_the_rswt_is_the_load() -> None:
@@ -403,12 +404,12 @@ def test_rho_must_be_positive() -> None:
 def test_the_optional_deficit_knobs_default_as_the_params_do() -> None:
     request = deficit_request()
     assert isinstance(request.tuning, FloTuningBruce)
-    for key in ("InitialDeficitKwh", "DeficitStepKwh", "ComfortCostWeight"):
+    for key in ("InitialDeficitKwh", "DeficitStepKwh", "ComfortCostWeight", "DeficitHoldingCostWeight"):
         request.tuning.experimental.pop(key)
     params = params_from_request(request)
     assert params.initial_deficit_kwh == 0.0
     assert params.deficit_step_kwh == pytest.approx(1.0 * 1.2)
-    assert params.comfort_cost_weight == 0.1
+    assert (params.comfort_cost_weight, params.deficit_holding_cost_weight) == (0.1, 0.1)
 
 
 @pytest.mark.parametrize("key", ["ChcDeltaTInterceptF", "ChcDeltaTSwtCoeff", "ChcMassFlowKgH", "Rho", "DeficitMaxKwh"])

@@ -43,6 +43,7 @@ DEFICIT_PARAMS = dict(
     deficit_step_kwh=1.0,
     initial_deficit_kwh=0.0,
     comfort_cost_weight=0.1,
+    deficit_holding_cost_weight=0.1,
 ) if DEFICIT else {}
 timestep_duration_hours = [1.0] * horizon_timesteps
 
