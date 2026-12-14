@@ -468,11 +468,11 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
         return levels
 
     def next_deficit_kwh(self, deficit_kwh: float, action: HeatPumpWaterTankAction, time_step: int) -> float:
-        """D' = D + (load - house heat) / rho, in distribution kWh, before clipping to [0, D_max]."""
+        """D' = D + load - house heat, before clipping to [0, D_max]."""
         house = action.house_heat_kwh
         if house is None:
             return deficit_kwh
-        return deficit_kwh + (self.params.load_kwh[time_step] - house) / self.params.rho
+        return deficit_kwh + self.params.load_kwh[time_step] - house
 
     def deficit_successors(
         self,
@@ -514,12 +514,11 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
             return 0.0
         levels = self._deficit_levels_kwh
         clipped_kwh = max(0.0, self.next_deficit_kwh(levels[deficit_index], action, time_step) - levels[-1])
-        # The deficit is in distribution kWh; unmet load is priced in heat pump thermal kWh.
-        return self.params.unmet_load_penalty_weight * self._max_heat_price_kwh * self.params.rho * clipped_kwh
+        return self.params.unmet_load_penalty_weight * self._max_heat_price_kwh * clipped_kwh
 
     def comfort_cost(self, deficit_index: int, action: HeatPumpWaterTankAction, time_step: int) -> float:
         """Discomfort of the deficit D' reached at the end of the step, for the step's duration:
-        w * p_max * rho * D'^2 / D_max per hour. Quadratic, so that small deficits are almost
+        w * p_max * D'^2 / D_max per hour. Quadratic, so that small deficits are almost
         free and the FLO keeps a margin below D_max. Holding one more kWh at D_max for an hour
         costs 2w times the max heat price. D' is the exact (clipped) deficit, not its levels."""
         weight = self.params.comfort_cost_weight
@@ -529,7 +528,7 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
         d_max = levels[-1]
         d = min(max(self.next_deficit_kwh(levels[deficit_index], action, time_step), 0.0), d_max)
         hours = self.params.timestep_duration_hours[time_step]
-        return weight * self._max_heat_price_kwh * self.params.rho * d * d / d_max * hours
+        return weight * self._max_heat_price_kwh * d * d / d_max * hours
 
     def initial_deficit_index(self) -> int:
         levels = self.get_deficit_levels_kwh()
@@ -597,17 +596,15 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
     ) -> float:
         """Heat the house takes in the step, in heat pump thermal kWh like ``load_kwh``.
 
-        In constant heat call the house takes rho * Q_dist,chc(SWT), but never more than the load
-        plus the deficit it is owed (rho * D, the deficit being in distribution kWh): once at
-        setpoint, the thermostats stop calling constantly.
+        In constant heat call the house takes Q_chc(SWT), but never more than the load plus the
+        deficit it is owed: once at setpoint, the thermostats stop calling constantly.
         """
         load = self.params.load_kwh[time_step]
         if not self.params.deficit_enabled:
             return load
-        rho = self.params.rho
         dt = self.params.timestep_duration_hours[time_step]
-        chc = rho * self.params.chc_heat_kwh(self.edge_swt_f(state, action, time_step), dt)
-        return max(0.0, min(chc, load + rho * deficit_kwh))
+        chc = self.params.chc_heat_kwh(self.edge_swt_f(state, action, time_step), dt)
+        return max(0.0, min(chc, load + deficit_kwh))
 
     def allow_transition(
         self,
@@ -762,14 +759,11 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
         return p_ref / cop_bar * usable_gap
 
     def terminal_deficit_cost(self, deficit_index: int) -> float:
-        """The deficit left at the end of the horizon, repaid at the tank's terminal price of heat.
-
-        The deficit is in distribution kWh; the heat pump makes rho times that.
-        """
+        """The deficit left at the end of the horizon, repaid at the tank's terminal price of heat."""
         if not self.params.terminal_cost_enabled or not self.params.deficit_enabled:
             return 0.0
         p_ref, cop_bar = self._terminal_end_window_stats()
-        return p_ref / cop_bar * self.params.rho * self._deficit_levels_kwh[deficit_index]
+        return p_ref / cop_bar * self._deficit_levels_kwh[deficit_index]
 
     def terminal_cost_full(self) -> float:
         return self.terminal_node_cost(None)

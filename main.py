@@ -29,7 +29,8 @@ df = pd.concat([df]*TIMES_LONGER, ignore_index=True)
 horizon_timesteps = 48*TIMES_LONGER
 
 # House thermal mass (docs/house_thermal_mass.md). Placeholder chc regression (Beech, in °F);
-# the mass flow is chosen so that the chc heat at the RSWT equals the load, as the scada's RSWT does.
+# the mass flow (the distribution's times rho) is chosen so that the chc heat at the RSWT equals the
+# load, as the scada's RSWT does.
 DEFICIT = True
 CHC_INTERCEPT_F, CHC_SWT_COEFF = -24.556, 0.305
 chc_delta_t_c = (CHC_INTERCEPT_F + CHC_SWT_COEFF * input_data['rswt_f'][0]) * 5 / 9
@@ -38,7 +39,6 @@ DEFICIT_PARAMS = dict(
     chc_delta_t_intercept_f=CHC_INTERCEPT_F,
     chc_delta_t_swt_coeff=CHC_SWT_COEFF,
     chc_mass_flow_kg_h=input_data['load_kwh'][0] * 3600 / (4.184 * chc_delta_t_c),
-    rho=1.0,
     deficit_max_kwh=4.0,
     deficit_step_kwh=1.0,
     initial_deficit_kwh=0.0,

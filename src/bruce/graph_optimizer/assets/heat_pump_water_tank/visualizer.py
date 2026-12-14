@@ -460,7 +460,7 @@ def plot_graph_results(
                 house = edge.action.house_heat_kwh
                 house = params.load_kwh[t] if house is None else house
                 sp_house_kw.append(house / dt)
-                next_d = sp_deficit[-1] + (params.load_kwh[t] - house) / params.rho
+                next_d = sp_deficit[-1] + params.load_kwh[t] - house
                 sp_deficit.append(min(max(next_d, 0.0), levels[-1]))
             else:
                 sp_comfort_cost.append(0.0)
@@ -719,7 +719,7 @@ def plot_graph_results(
             sp_time[: len(node_levels)], node_levels, color="gray", linestyle="none", marker="_", label="Graph level"
         )
         ax[3].axhline(levels[-1], color="tab:red", linestyle="--", alpha=0.6, label="D max")
-        ax[3].set_ylabel("House deficit [kWh dist]")
+        ax[3].set_ylabel("House deficit [kWh]")
         ax[3].set_ylim([-0.2, levels[-1] * 1.15 + 0.1])
         ax[3].legend(loc="upper right", fontsize=8)
     ax[-1].set_xlabel("Time (America/New_York)")

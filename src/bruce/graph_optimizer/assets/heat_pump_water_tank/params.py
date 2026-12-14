@@ -42,18 +42,18 @@ class HeatPumpWaterTankParams(Params):
     rswt_penalty_exponent_rate: float = 0.05
     rswt_penalty_decay_max_hour: int = 12
 
-    # House thermal mass (see docs/house_thermal_mass.md). Constant heat call (chc) regression:
-    # SWT - RWT = chc_delta_t_intercept_f + chc_delta_t_swt_coeff * SWT, at chc_mass_flow_kg_h.
+    # House thermal mass (see docs/house_thermal_mass.md). Everything here is in heat pump
+    # thermal kWh, like load_kwh: the caller converts from distribution kWh (times rho).
+    # Constant heat call (chc) regression: SWT - RWT = chc_delta_t_intercept_f
+    # + chc_delta_t_swt_coeff * SWT, at chc_mass_flow_kg_h. That mass flow is the distribution's
+    # times rho, so that the chc heat is in heat pump thermal kWh.
     deficit_enabled: bool = False
     chc_delta_t_intercept_f: float | None = None
     chc_delta_t_swt_coeff: float | None = None
     chc_mass_flow_kg_h: float | None = None
-    # Heat pump thermal kWh per distribution kWh (load_kwh is in heat pump thermal kWh).
-    rho: float = 1.0
-    # The deficit, its levels and its max are in distribution kWh.
     deficit_max_kwh: float | None = None
     deficit_step_kwh: float = 1.0
-    # Comfort cost per hour: comfort_cost_weight * max heat price * rho * D^2 / deficit_max_kwh.
+    # Comfort cost per hour: comfort_cost_weight * max heat price * D^2 / deficit_max_kwh.
     # Keeps a margin below deficit_max_kwh; holding one more kWh at the max for an hour costs
     # 2 * comfort_cost_weight times the max heat price.
     comfort_cost_weight: float = 0.1
@@ -147,8 +147,6 @@ class HeatPumpWaterTankParams(Params):
             raise ValueError(f"initial_deficit_kwh must be >= 0, got {self.initial_deficit_kwh}")
         if self.deficit_step_kwh <= 0:
             raise ValueError(f"deficit_step_kwh must be positive, got {self.deficit_step_kwh}")
-        if self.rho <= 0:
-            raise ValueError(f"rho must be positive, got {self.rho}")
         if self.comfort_cost_weight < 0:
             raise ValueError(f"comfort_cost_weight must be >= 0, got {self.comfort_cost_weight}")
         if not self.deficit_enabled:
@@ -163,8 +161,8 @@ class HeatPumpWaterTankParams(Params):
         return self
 
     def chc_heat_kwh(self, swt_f: float, hours: float) -> float:
-        """Heat the distribution system delivers in constant heat call at ``swt_f`` over ``hours``,
-        in distribution kWh (multiply by ``rho`` for heat pump thermal kWh)."""
+        """Heat the house takes in constant heat call at ``swt_f`` over ``hours``, in heat pump
+        thermal kWh (``chc_mass_flow_kg_h`` carries rho)."""
         intercept, coeff, mass_flow = self.chc_delta_t_intercept_f, self.chc_delta_t_swt_coeff, self.chc_mass_flow_kg_h
         if intercept is None or coeff is None or mass_flow is None:
             raise ValueError("chc_heat_kwh requires the chc parameters")

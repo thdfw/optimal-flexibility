@@ -372,12 +372,32 @@ def test_the_deficit_is_off_without_its_key() -> None:
 
 
 def test_the_deficit_knobs_are_read_from_experimental() -> None:
+    """The knobs are in distribution kWh; bruce multiplies the chc mass flow and
+    every deficit in kWh by rho (1.2), to work in heat pump thermal kWh."""
     params = params_from_request(deficit_request())
     assert params.deficit_enabled is True
     assert (params.chc_delta_t_intercept_f, params.chc_delta_t_swt_coeff) == (-24.556, 0.305)
-    assert params.chc_mass_flow_kg_h == 771.0 and isinstance(params.chc_mass_flow_kg_h, float)
-    assert (params.rho, params.deficit_max_kwh, params.initial_deficit_kwh) == (1.2, 4.0, 2.0)
-    assert (params.deficit_step_kwh, params.comfort_cost_weight) == (2.0, 0.3)
+    assert params.chc_mass_flow_kg_h == pytest.approx(771 * 1.2)
+    assert params.deficit_max_kwh == pytest.approx(4.0 * 1.2)
+    assert params.initial_deficit_kwh == pytest.approx(2.0 * 1.2)
+    assert params.deficit_step_kwh == pytest.approx(2.0 * 1.2)
+    assert params.comfort_cost_weight == 0.3
+
+
+def test_the_chc_heat_at_the_rswt_is_the_load() -> None:
+    """With rho applied, the chc heat at the request's RSWT is its load in heat pump
+    thermal kWh, as the scada's RSWT has it: (6 / rho) distribution kWh times rho."""
+    request = oak_request()
+    load, rswt = request.load_kwh_list[0], request.rswt_f_list[0]
+    rho = 1.2
+    delta_t_c = (-24.556 + 0.305 * rswt) * 5 / 9
+    params = params_from_request(deficit_request(Rho=rho, ChcMassFlowKgH=load / rho * 3600 / (4.184 * delta_t_c)))
+    assert params.chc_heat_kwh(rswt, 1.0) == pytest.approx(load)
+
+
+def test_rho_must_be_positive() -> None:
+    with pytest.raises(ValueError, match="Rho"):
+        params_from_request(deficit_request(Rho=0.0))
 
 
 def test_the_optional_deficit_knobs_default_as_the_params_do() -> None:
@@ -386,7 +406,9 @@ def test_the_optional_deficit_knobs_default_as_the_params_do() -> None:
     for key in ("InitialDeficitKwh", "DeficitStepKwh", "ComfortCostWeight"):
         request.tuning.experimental.pop(key)
     params = params_from_request(request)
-    assert (params.initial_deficit_kwh, params.deficit_step_kwh, params.comfort_cost_weight) == (0.0, 1.0, 0.1)
+    assert params.initial_deficit_kwh == 0.0
+    assert params.deficit_step_kwh == pytest.approx(1.0 * 1.2)
+    assert params.comfort_cost_weight == 0.1
 
 
 @pytest.mark.parametrize("key", ["ChcDeltaTInterceptF", "ChcDeltaTSwtCoeff", "ChcMassFlowKgH", "Rho", "DeficitMaxKwh"])

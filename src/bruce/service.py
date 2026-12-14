@@ -125,21 +125,27 @@ def deficit_params(tuning: FloTuningBruce) -> dict[str, float | bool]:
     nothing else is read. With it on, the chc regression, rho and the deficit's
     max are required (the LTN copies the first two from its heating.curve, so
     the FLO models the same curve as the RSWT it sends); the initial deficit,
-    the levels' step and the comfort weight default as bruce's params do."""
+    the levels' step and the comfort weight default as bruce's params do.
+
+    The knobs are in distribution kWh, as the scada measures them; bruce works in
+    heat pump thermal kWh, like the load. Rho is applied here, once: the chc mass
+    flow and every deficit in kWh are multiplied by it."""
     if not experimental_knob_or(tuning, "DeficitEnabled", bool, False):
         return {}
+    rho = experimental_knob(tuning, "Rho", float)
+    if rho <= 0:
+        raise ValueError(f"Experimental.Rho must be positive, got {rho}")
     defaults = HeatPumpWaterTankParams.model_fields
     return {
         "deficit_enabled": True,
         "chc_delta_t_intercept_f": experimental_knob(tuning, "ChcDeltaTInterceptF", float),
         "chc_delta_t_swt_coeff": experimental_knob(tuning, "ChcDeltaTSwtCoeff", float),
-        "chc_mass_flow_kg_h": experimental_knob(tuning, "ChcMassFlowKgH", float),
-        "rho": experimental_knob(tuning, "Rho", float),
-        "deficit_max_kwh": experimental_knob(tuning, "DeficitMaxKwh", float),
-        "initial_deficit_kwh": experimental_knob_or(
+        "chc_mass_flow_kg_h": rho * experimental_knob(tuning, "ChcMassFlowKgH", float),
+        "deficit_max_kwh": rho * experimental_knob(tuning, "DeficitMaxKwh", float),
+        "initial_deficit_kwh": rho * experimental_knob_or(
             tuning, "InitialDeficitKwh", float, defaults["initial_deficit_kwh"].default
         ),
-        "deficit_step_kwh": experimental_knob_or(
+        "deficit_step_kwh": rho * experimental_knob_or(
             tuning, "DeficitStepKwh", float, defaults["deficit_step_kwh"].default
         ),
         "comfort_cost_weight": experimental_knob_or(

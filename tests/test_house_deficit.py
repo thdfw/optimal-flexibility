@@ -97,7 +97,7 @@ def test_deficit_off_keeps_the_cached_actions() -> None:
 
 
 def test_cold_tank_discharge_gives_the_house_its_chc_heat() -> None:
-    """Tank at 100 °F, heat pump off: the house takes Q_dist,chc(100 °F) < load, and the heat pump
+    """Tank at 100 °F, heat pump off: the house takes Q_chc(100 °F) < load, and the heat pump
     still makes (about) nothing."""
     asset = HeatPumpWaterTankAsset(_params(**DEFICIT_ON))
     state = _uniform_state(asset, 100)
@@ -109,20 +109,12 @@ def test_cold_tank_discharge_gives_the_house_its_chc_heat() -> None:
 
 
 def test_hot_tank_repays_at_most_the_deficit() -> None:
-    """Tank at 160 °F: the house takes the load plus the deficit it is owed, times rho."""
-    for rho in (1.0, 1.5):
-        asset = HeatPumpWaterTankAsset(_params(**DEFICIT_ON, rho=rho))
-        state = _uniform_state(asset, 160)
-        load = asset.params.load_kwh[0]
-        assert _off_action(asset, state, 0).house_heat_kwh == pytest.approx(load)
-        assert _off_action(asset, state, 2).house_heat_kwh == pytest.approx(load + rho * 2.0)
-
-
-def test_rho_scales_the_chc_heat() -> None:
-    asset = HeatPumpWaterTankAsset(_params(**DEFICIT_ON, rho=1.5))
-    state = _uniform_state(asset, 100)
-    off = _off_action(asset, state)
-    assert off.house_heat_kwh == pytest.approx(1.5 * asset.params.chc_heat_kwh(100.0, 1.0))
+    """Tank at 160 °F: the house takes the load plus the deficit it is owed."""
+    asset = HeatPumpWaterTankAsset(_params(**DEFICIT_ON))
+    state = _uniform_state(asset, 160)
+    load = asset.params.load_kwh[0]
+    assert _off_action(asset, state, 0).house_heat_kwh == pytest.approx(load)
+    assert _off_action(asset, state, 2).house_heat_kwh == pytest.approx(load + 2.0)
 
 
 def _expected_level(asset: HeatPumpWaterTankAsset, successors: list[tuple[int, float]]) -> float:
@@ -131,7 +123,7 @@ def _expected_level(asset: HeatPumpWaterTankAsset, successors: list[tuple[int, f
 
 
 def test_deficit_splits_between_two_levels_like_the_tank_states() -> None:
-    """Cold tank, D = 0: D' = load - Q_dist,chc(100 °F) ≈ 2.16 kWh lies between levels 2 and 2.5."""
+    """Cold tank, D = 0: D' = load - Q_chc(100 °F) ≈ 2.16 kWh lies between levels 2 and 2.5."""
     asset = HeatPumpWaterTankAsset(_params(**DEFICIT_ON))
     state = _uniform_state(asset, 100)
     off = _off_action(asset, state)
@@ -151,12 +143,12 @@ def test_deficit_is_clipped_to_its_range() -> None:
     assert asset.deficit_successors(hot, 1, _off_action(asset, hot, 1), 0) == [(0, 1.0)]
 
 
-def test_rho_divides_the_deficit_growth() -> None:
-    asset = HeatPumpWaterTankAsset(_params(**DEFICIT_ON, rho=1.5))
+def test_the_deficit_grows_by_the_load_the_house_misses() -> None:
+    asset = HeatPumpWaterTankAsset(_params(**DEFICIT_ON))
     state = _uniform_state(asset, 100)
     off = _off_action(asset, state)
     load = asset.params.load_kwh[0]
-    assert asset.next_deficit_kwh(0.0, off, 0) == pytest.approx(load / 1.5 - asset.params.chc_heat_kwh(100.0, 1.0))
+    assert asset.next_deficit_kwh(1.0, off, 0) == pytest.approx(1.0 + load - asset.params.chc_heat_kwh(100.0, 1.0))
 
 
 def test_graph_edges_combine_tank_and_deficit_weights() -> None:
@@ -182,30 +174,28 @@ def test_deficit_turns_the_rswt_penalty_off() -> None:
 
 
 def test_heat_clipped_at_deficit_max_is_charged_as_unmet_load() -> None:
-    for rho in (1.0, 1.5):
-        asset = HeatPumpWaterTankAsset(_params(**DEFICIT_ON, rho=rho))
-        state = _uniform_state(asset, 100)
-        assert asset.clipped_heat_cost(0, _off_action(asset, state, 0), 0) == 0.0
-        at_max = _off_action(asset, state, 3)
-        clipped = asset.next_deficit_kwh(2.5, at_max, 0) - 2.5
-        assert clipped > 0
-        expected = asset.params.unmet_load_penalty_weight * asset._max_heat_price_kwh * rho * clipped
-        assert asset.clipped_heat_cost(3, at_max, 0) == pytest.approx(expected)
-        assert asset.deficit_cost(state, 3, at_max, 0) == pytest.approx(expected + asset.comfort_cost(3, at_max, 0))
+    asset = HeatPumpWaterTankAsset(_params(**DEFICIT_ON))
+    state = _uniform_state(asset, 100)
+    assert asset.clipped_heat_cost(0, _off_action(asset, state, 0), 0) == 0.0
+    at_max = _off_action(asset, state, 3)
+    clipped = asset.next_deficit_kwh(2.5, at_max, 0) - 2.5
+    assert clipped > 0
+    expected = asset.params.unmet_load_penalty_weight * asset._max_heat_price_kwh * clipped
+    assert asset.clipped_heat_cost(3, at_max, 0) == pytest.approx(expected)
+    assert asset.deficit_cost(state, 3, at_max, 0) == pytest.approx(expected + asset.comfort_cost(3, at_max, 0))
 
 
 def test_comfort_cost_is_quadratic_in_the_deficit_reached() -> None:
-    for rho in (1.0, 1.5):
-        asset = HeatPumpWaterTankAsset(_params(**DEFICIT_ON, rho=rho, comfort_cost_weight=0.2))
-        state = _uniform_state(asset, 100)
-        action = _off_action(asset, state, 0)
-        d = asset.next_deficit_kwh(0.0, action, 0)
-        assert 0 < d < 2.5
-        expected = 0.2 * asset._max_heat_price_kwh * rho * d * d / 2.5
-        assert asset.comfort_cost(0, action, 0) == pytest.approx(expected)
-        # Past D_max the comfort cost stops at its value at D_max; the clipped heat takes over.
-        at_max = _off_action(asset, state, 3)
-        assert asset.comfort_cost(3, at_max, 0) == pytest.approx(0.2 * asset._max_heat_price_kwh * rho * 2.5)
+    asset = HeatPumpWaterTankAsset(_params(**DEFICIT_ON, comfort_cost_weight=0.2))
+    state = _uniform_state(asset, 100)
+    action = _off_action(asset, state, 0)
+    d = asset.next_deficit_kwh(0.0, action, 0)
+    assert 0 < d < 2.5
+    expected = 0.2 * asset._max_heat_price_kwh * d * d / 2.5
+    assert asset.comfort_cost(0, action, 0) == pytest.approx(expected)
+    # Past D_max the comfort cost stops at its value at D_max; the clipped heat takes over.
+    at_max = _off_action(asset, state, 3)
+    assert asset.comfort_cost(3, at_max, 0) == pytest.approx(0.2 * asset._max_heat_price_kwh * 2.5)
     off = HeatPumpWaterTankAsset(_params(**DEFICIT_ON, comfort_cost_weight=0.0))
     state = _uniform_state(off, 100)
     assert off.comfort_cost(0, _off_action(off, state, 0), 0) == 0.0
@@ -213,11 +203,10 @@ def test_comfort_cost_is_quadratic_in_the_deficit_reached() -> None:
 
 
 def test_deficit_left_at_the_end_is_charged() -> None:
-    for rho in (1.0, 1.5):
-        asset = HeatPumpWaterTankAsset(_params(**DEFICIT_ON, rho=rho))
-        p_ref, cop_bar = asset._terminal_end_window_stats()
-        assert asset.terminal_deficit_cost(0) == 0.0
-        assert asset.terminal_deficit_cost(3) == pytest.approx(p_ref / cop_bar * rho * 2.5)
+    asset = HeatPumpWaterTankAsset(_params(**DEFICIT_ON))
+    p_ref, cop_bar = asset._terminal_end_window_stats()
+    assert asset.terminal_deficit_cost(0) == 0.0
+    assert asset.terminal_deficit_cost(3) == pytest.approx(p_ref / cop_bar * 2.5)
     assert HeatPumpWaterTankAsset(_params(**DEFICIT_ON, terminal_cost_enabled=False)).terminal_deficit_cost(3) == 0.0
 
 
