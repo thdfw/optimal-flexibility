@@ -5,6 +5,7 @@ test_generate_bid needs)."""
 
 import pytest
 
+from bruce.graph_optimizer.assets.heat_pump_water_tank.state import HeatPumpWaterTankState
 from bruce.sema.enums import SeasonalStorageMode
 from bruce.sema.types import (
     FloOptimalPath,
@@ -148,9 +149,10 @@ def test_bytes_boundary(recommendation: FloRecommendation) -> None:
     assert reply.store_state_list == recommendation.store_state_list
 
 
-def test_the_previous_path_no_longer_changes_the_plan(recommendation: FloRecommendation) -> None:
-    """The stability penalty is gone: the previous path the request carries is
-    not read, and the penalty's list is all zeros."""
+def test_the_previous_path_lines_up_from_its_second_step() -> None:
+    """The previous path starts at the slot that cleared, the request at the
+    slot after: the plan bruce compares against starts at the path's step 1,
+    and the store it expected now is the store at the end of step 0."""
     request = oak_request()
     previous = FloOptimalPath(
         start_unix_s=request.start_unix_s - 3600,
@@ -159,11 +161,48 @@ def test_the_previous_path_no_longer_changes_the_plan(recommendation: FloRecomme
         store_wh_list=[180000, 185000, 182000],
     )
     request = request.model_copy(update={"previous_optimal_path": previous, "previous_estimate_elec_usd_mwh_now": 89.0})
-    again = recommend(request)
-    assert again.pq_pairs == recommendation.pq_pairs
-    assert again.optimal_path_list == recommendation.optimal_path_list
-    assert again.path_penalties_list is not None
-    assert all(x == 0 for word in again.path_penalties_list for x in word.stability_penalty_usd_list)
+    params = params_from_request(request)
+    assert params.previous_plan_hp_kwh_el_list == [4.5, 0.0]
+    assert params.previous_estimate_storage_kwh_now == 180.0
+    assert params.previous_estimate_elec_price_mwh_now == 89.0
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_the_stability_penalty_is_charged_only_when_enabled(enabled: bool) -> None:
+    """Leaving a previous plan whose store and price came true costs money
+    when the tuning enables the penalty, and nothing when it does not."""
+    request = oak_request()
+    assert isinstance(request.tuning, FloTuningBruce)
+    params = params_from_request(request)
+    store_now_wh = round(
+        HeatPumpWaterTankState.build(
+            top_temp=params.initial_top_temp,
+            middle_temp=params.initial_middle_temp,
+            bottom_temp=params.initial_bottom_temp,
+            thermocline1=params.initial_thermocline1,
+            thermocline2=params.initial_thermocline2,
+            params=params,
+        ).energy
+        * 1000
+    )
+    previous = FloOptimalPath(
+        start_unix_s=request.start_unix_s - 3600,
+        step_duration_minutes=[60, 60, 60],
+        # A plan no path matches: 1 W in each of the steps still ahead.
+        hp_avg_w_list=[0, 1, 1],
+        store_wh_list=[store_now_wh] * 3,
+    )
+    request = request.model_copy(
+        update={
+            "tuning": request.tuning.model_copy(update={"stability_penalty_enabled": enabled}),
+            "previous_optimal_path": previous,
+            "previous_estimate_elec_usd_mwh_now": request.price_usd_mwh_list[0],
+        }
+    )
+    answer = recommend(request)
+    assert answer.path_penalties_list is not None
+    charged = [x for word in answer.path_penalties_list for x in word.stability_penalty_usd_list]
+    assert any(x > 0 for x in charged) is enabled
 
 
 def test_thermoclines_map_onto_the_tunings_layers() -> None:
@@ -463,3 +502,37 @@ def test_a_deficit_bid_at_the_forecast_price_is_the_shortest_path() -> None:
     # Pair i holds for prices in (price_{i+1}, price_i].
     at_forecast = [p for p in pairs if p.price_mwh >= forecast][-1]
     assert at_forecast.quantity_kwh == pytest.approx(planned_kwh)
+
+
+def test_a_deficit_path_carries_the_house_deficit(deficit_recommendation: FloRecommendation) -> None:
+    """The deficits come back in distribution kWh, as the request states them: from the
+    initial deficit, within [0, DeficitMaxKwh], on the levels' step."""
+    assert deficit_recommendation.path_penalties_list is not None
+    for charged in deficit_recommendation.path_penalties_list:
+        experimental = charged.experimental
+        heat, deficit, level = (
+            experimental["HouseHeatKwhList"],
+            experimental["HouseDeficitKwhList"],
+            experimental["HouseDeficitLevelKwhList"],
+        )
+        assert len(heat) == HORIZON and len(deficit) == len(level) == HORIZON + 1
+        assert all(x >= 0 for x in heat)
+        assert deficit[0] == pytest.approx(2.0) and level[0] == pytest.approx(2.0)
+        assert all(0 <= x <= 4.0 + 1e-9 for x in deficit)
+        assert set(level) <= {0.0, 2.0, 4.0}
+        assert experimental["HouseDeficitMaxKwh"] == pytest.approx(4.0)
+        assert experimental["TerminalDeficitCostUsd"] >= 0
+
+
+def test_the_deficit_left_at_the_end_is_not_in_the_terminal_cost() -> None:
+    """A store left empty with the house owed heat: the deficit's terminal cost would put
+    TerminalCostUsd above an empty store's (axiom TerminalCostBound), so it is reported on
+    its own and only added to the path cost."""
+    request = deficit_request(InitialDeficitKwh=4.0).model_copy(
+        update={"initial_top_temp_f": 100.0, "initial_middle_temp_f": 95.0, "initial_bottom_temp_f": 90.0}
+    )
+    answer = recommend(FloRerunRequest(params=request, hp_forced_on_steps=[], hp_forced_off_steps=list(range(HORIZON))))
+    assert answer.path_penalties_list is not None
+    charged = answer.path_penalties_list[0]
+    assert charged.terminal_cost_usd <= charged.terminal_cost_empty_store_usd
+    assert charged.experimental["TerminalDeficitCostUsd"] > 0

@@ -174,6 +174,20 @@ def params_from_request(
         raise TypeError(f"bruce answers flo.tuning.bruce, not {tuning.type_name}")
     sensors = request.tanks_modeled * request.temp_sensors_per_tank
     hours = [m / 60 for m in request.step_duration_minutes]
+    # The previous path starts at the slot that cleared; this request starts
+    # at the slot after it. Its step 0 is behind us, its store at the end of
+    # step 0 is the store now, and its plan from step 1 on lines up with
+    # this request's steps for the stability penalty.
+    previous = request.previous_optimal_path
+    previous_plan_kwh: list[float] | None = None
+    previous_storage_kwh: float | None = None
+    if previous is not None:
+        previous_hours = [m / 60 for m in previous.step_duration_minutes]
+        previous_plan_kwh = [
+            w * h / 1000
+            for w, h in zip(previous.hp_avg_w_list[1:], previous_hours[1:], strict=True)
+        ]
+        previous_storage_kwh = previous.store_wh_list[0] / 1000
     return HeatPumpWaterTankParams(
         horizon=len(hours),
         start_unix_s=request.start_unix_s,
@@ -209,6 +223,15 @@ def params_from_request(
         heat_pump_mode_tracking_enabled=experimental_knob_or(tuning, "HeatPumpModeTrackingEnabled", bool, True),
         short_cycle_penalty_enabled=tuning.short_cycle_penalty_enabled,
         short_cycle_penalty_weight=tuning.short_cycle_penalty_weight,
+        stability_penalty_enabled=tuning.stability_penalty_enabled,
+        stability_penalty_weight=tuning.stability_penalty_weight,
+        stability_penalty_decay=tuning.stability_penalty_decay,
+        stability_penalty_threshold_kwh=tuning.stability_penalty_threshold_kwh,
+        stability_penalty_threshold_price_mwh=tuning.stability_penalty_threshold_price_mwh,
+        stability_penalty_horizon_hours=tuning.stability_penalty_horizon_hours,
+        previous_plan_hp_kwh_el_list=previous_plan_kwh,
+        previous_estimate_storage_kwh_now=previous_storage_kwh,
+        previous_estimate_elec_price_mwh_now=request.previous_estimate_elec_usd_mwh_now,
         terminal_cost_enabled=tuning.terminal_cost_enabled,
         terminal_cost_end_window_hours=tuning.terminal_cost_end_window_hours,
         hp_currently_on=request.hp_currently_on,
@@ -283,7 +306,16 @@ def path_words(graph: Graph, request: FloParams, first: Edge) -> PathWords:
     is charged at that head; the terminal cost is the last head's, and the
     path cost is every step's cost at its head (electricity at the
     request's prices plus the four penalties) plus that terminal cost.
-    Every list has the number of steps the path reaches."""
+    Every list has the number of steps the path reaches.
+
+    With the house deficit on, the penalties' Experimental also carries the
+    heat the house takes per step (HouseHeatKwhList, heat pump thermal kWh),
+    the house's deficit at the start and at the end of each step, one more
+    than the steps, and the graph level it sits on (HouseDeficitKwhList,
+    HouseDeficitLevelKwhList), the deficit's cap (HouseDeficitMaxKwh), all
+    three in distribution kWh like InitialDeficitKwh, and the cost of the deficit
+    left at the end (TerminalDeficitCostUsd). That cost is in PathCostUsd but
+    not in TerminalCostUsd, which the word bounds by an empty store's."""
     asset = graph.asset
     if not isinstance(asset, HeatPumpWaterTankAsset):
         raise TypeError("path_words needs a HeatPumpWaterTankAsset graph")
@@ -297,8 +329,18 @@ def path_words(graph: Graph, request: FloParams, first: Edge) -> PathWords:
     thermocline2: list[int] = []
     rswt: list[float] = []
     unmet_load: list[float] = []
+    stability: list[float] = []
     short_cycle: list[float] = []
     comfort: list[float] = []
+    house_heat: list[float] = []
+    deficit_on = asset.params.deficit_enabled
+    levels = asset.get_deficit_levels_kwh()
+    # The plan's deficit, in heat pump thermal kWh, carried with each edge's house heat and
+    # clipped to [0, D_max] as the graph does, before splitting into its levels; at the start,
+    # then at the end of each step.
+    d = asset.params.initial_deficit_kwh
+    deficit: list[float] = [d]
+    deficit_level: list[float] = [levels[first.tail.deficit]]
     steps_cost = 0.0
     steps = graph.rollout(first, max_steps=len(hours))
     for h, (edge, head) in zip(hours, steps):
@@ -318,10 +360,34 @@ def path_words(graph: Graph, request: FloParams, first: Edge) -> PathWords:
         rswt.append(asset.rswt_penalty(start, end, edge.action, t))
         unmet_load.append(asset.unmet_load_penalty(start, end, edge.action, t) + clipped_heat_cost)
         comfort.append(comfort_cost)
+        stability.append(asset.stability_penalty(t, edge.elec_used_kwh))
         short_cycle.append(asset.short_cycle_penalty(start, edge.action, t, edge.tail.mode))
+        if deficit_on:
+            house = asset.params.load_kwh[t] if edge.action.house_heat_kwh is None else edge.action.house_heat_kwh
+            d = min(max(d + asset.params.load_kwh[t] - house, 0.0), levels[-1])
+            house_heat.append(house)
+            deficit.append(d)
+            deficit_level.append(levels[head.deficit])
     n = len(hp_avg_w)
     terminal_node = steps[n - 1][1]
-    terminal_cost = asset.terminal_node_cost(terminal_node.state) + asset.terminal_deficit_cost(terminal_node.deficit)
+    terminal_cost = asset.terminal_node_cost(terminal_node.state)
+    # Kept out of TerminalCostUsd, which the word bounds by an empty store's terminal cost.
+    terminal_deficit_cost = asset.terminal_deficit_cost(terminal_node.deficit)
+    experimental: dict[str, object] = {"UnmetLoadPenaltyUsdList": unmet_load, "ComfortCostUsdList": comfort}
+    if deficit_on:
+        # The house heat in heat pump thermal kWh, like LoadKwhList; the deficits in
+        # distribution kWh, like the request's InitialDeficitKwh and DeficitMaxKwh.
+        assert isinstance(request.tuning, FloTuningBruce)
+        rho = experimental_knob(request.tuning, "Rho", float)
+        experimental.update(
+            {
+                "HouseHeatKwhList": [round(x, 3) for x in house_heat],
+                "HouseDeficitKwhList": [round(x / rho, 3) for x in deficit],
+                "HouseDeficitLevelKwhList": [round(x / rho, 3) for x in deficit_level],
+                "HouseDeficitMaxKwh": round(levels[-1] / rho, 3),
+                "TerminalDeficitCostUsd": terminal_deficit_cost,
+            }
+        )
     return PathWords(
         path=FloOptimalPath(
             start_unix_s=request.start_unix_s,
@@ -341,13 +407,12 @@ def path_words(graph: Graph, request: FloParams, first: Edge) -> PathWords:
         ),
         penalties=FloPathPenaltiesBruce(
             rswt_penalty_usd_list=rswt,
-            # The stability penalty is gone; the word still carries its list.
-            stability_penalty_usd_list=[0.0] * n,
+            stability_penalty_usd_list=stability,
             short_cycle_penalty_usd_list=short_cycle,
             terminal_cost_usd=terminal_cost,
             terminal_cost_empty_store_usd=asset.terminal_cost_full(),
-            path_cost_usd=steps_cost + terminal_cost,
-            experimental={"UnmetLoadPenaltyUsdList": unmet_load, "ComfortCostUsdList": comfort},
+            path_cost_usd=steps_cost + terminal_cost + terminal_deficit_cost,
+            experimental=experimental,
         ),
     )
 

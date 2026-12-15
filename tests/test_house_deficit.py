@@ -266,6 +266,7 @@ def _plan(deficit: bool, prices: tuple[float, ...] = tuple(PEAK), **overrides: o
         "initial_bottom_temp": 110,
         "initial_thermocline1": 3,
         "initial_thermocline2": 6,
+        "stability_penalty_enabled": False,
     }
     if deficit:
         values.update(

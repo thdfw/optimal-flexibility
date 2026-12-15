@@ -70,6 +70,17 @@ class HeatPumpWaterTankParams(Params):
     short_cycle_penalty_enabled: bool = False
     short_cycle_penalty_weight: float = 6.0
 
+    # Plan stability penalty
+    stability_penalty_enabled: bool = True
+    stability_penalty_weight: float = 0.5
+    stability_penalty_decay: float = 0.75
+    stability_penalty_threshold_kwh: float = 10.0
+    stability_penalty_threshold_price_mwh: float = 15.0
+    stability_penalty_horizon_hours: int = 20
+    previous_plan_hp_kwh_el_list: list[float] | None = None
+    previous_estimate_storage_kwh_now: float | None = None
+    previous_estimate_elec_price_mwh_now: float | None = None
+
     # Terminal cost
     terminal_cost_enabled: bool = True
     terminal_cost_end_window_hours: int = 24
