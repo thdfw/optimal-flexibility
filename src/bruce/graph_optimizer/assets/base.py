@@ -205,11 +205,11 @@ class Asset(ABC, Generic[S, A, P]):
         raise NotImplementedError
 
     @abstractmethod
-    def cost(self, state: S, next_state: S, action: A, time_step: int, mode: int = 0) -> float:
+    def cost(self, state: S, next_state: S, action: A, time_step: int, mode: int = 0, deficit: int = 0) -> float:
         raise NotImplementedError
 
     @abstractmethod
-    def edge_terms(self, state: S, action: A, time_step: int, mode: int = 0) -> EdgeTerms:
+    def edge_terms(self, state: S, action: A, time_step: int, mode: int = 0, deficit: int = 0) -> EdgeTerms:
         """The asset's cost terms for an edge that do not depend on the successor state."""
         raise NotImplementedError
 

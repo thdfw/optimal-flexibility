@@ -137,7 +137,7 @@ class Graph(Generic[S, A, P]):
                         for _, weight in successors
                         for _, deficit_weight in deficit_successors
                     )
-                    terms = self.asset.edge_terms(node.state, action, time_step, node.mode)
+                    terms = self.asset.edge_terms(node.state, action, time_step, node.mode, node.deficit)
                     cost = sum(
                         weight * self.asset.cost_to_successor(terms, node.state, next_state, action, time_step)
                         for next_state, (_, weight) in zip(next_states, successors, strict=True)

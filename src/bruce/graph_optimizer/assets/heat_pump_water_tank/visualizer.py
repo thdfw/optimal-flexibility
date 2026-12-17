@@ -209,7 +209,7 @@ def graph_plot_data(graph: HpGraph) -> dict[str, Any]:
             hp_kwh_el = asset.elec_used_kwh(node.state, edge.action, t)
             sp_stability_penalty.append(asset.stability_penalty(t, hp_kwh_el))
             sp_short_cycle_penalty.append(
-                asset.short_cycle_penalty(node.state, edge.action, t, node.mode)
+                asset.short_cycle_penalty(node.state, edge.action, t, node.mode, node.deficit)
             )
 
         st = node.state
@@ -467,7 +467,7 @@ def plot_graph_results(
             hp_kwh_el = asset.elec_used_kwh(node.state, edge.action, t)
             sp_stability_penalty.append(asset.stability_penalty(t, hp_kwh_el))
             sp_short_cycle_penalty.append(
-                asset.short_cycle_penalty(node.state, edge.action, t, node.mode)
+                asset.short_cycle_penalty(node.state, edge.action, t, node.mode, node.deficit)
             )
             if deficit_on:
                 sp_unmet_load_penalty[-1] += asset.clipped_heat_cost(node.deficit, edge.action, t)

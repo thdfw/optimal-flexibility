@@ -173,6 +173,27 @@ def test_deficit_turns_the_rswt_penalty_off() -> None:
         assert (asset.rswt_penalty(state, next_state, action, 0) > 0) == penalized
 
 
+def test_a_full_power_start_is_no_short_cycle_at_any_deficit() -> None:
+    """The house heat of an edge depends on the node's deficit, so the penalty must look the
+    action up among that node's own."""
+    asset = HeatPumpWaterTankAsset(_params(**DEFICIT_ON, short_cycle_penalty_enabled=True))
+    penalized_fills = 0
+    for deficit in range(len(asset.get_deficit_levels_kwh())):
+        full_power_starts = 0
+        for state in asset.state_space[::20]:
+            for action, next_mode in asset.get_available_actions(state, 0, 0, deficit):
+                penalty = asset.short_cycle_penalty(state, action, 0, 0, deficit)
+                assert asset.edge_terms(state, action, 0, 0, deficit).short_cycle_penalty == penalty
+                if next_mode == 1:
+                    full_power_starts += 1
+                    assert penalty == 0.0
+                elif penalty > 0:
+                    penalized_fills += 1
+        assert full_power_starts > 0
+    # A start that only tops the tank up is still charged.
+    assert penalized_fills > 0
+
+
 def test_heat_clipped_at_deficit_max_is_charged_as_unmet_load() -> None:
     asset = HeatPumpWaterTankAsset(_params(**DEFICIT_ON))
     state = _uniform_state(asset, 100)

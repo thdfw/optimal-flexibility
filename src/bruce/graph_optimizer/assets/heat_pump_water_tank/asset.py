@@ -907,6 +907,7 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
         action: HeatPumpWaterTankAction,
         time_step: int,
         mode: int = 0,
+        deficit: int = 0,
     ) -> HeatPumpWaterTankEdgeTerms:
         elec_used_kwh = self.elec_used_kwh(state, action, time_step)
         drawn = self._discharge_drawn(state, action, time_step)
@@ -914,7 +915,7 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
             elec_used_kwh=elec_used_kwh,
             energy_cost=self.params.elec_price_mwh[time_step] / 1000 * elec_used_kwh,
             stability_penalty=self.stability_penalty(time_step, elec_used_kwh),
-            short_cycle_penalty=self.short_cycle_penalty(state, action, time_step, mode),
+            short_cycle_penalty=self.short_cycle_penalty(state, action, time_step, mode, deficit),
             rswt_layers=self._rswt_layers(drawn, state, action, time_step),
             deliverable_kwh=sum(supplied for _, supplied in drawn),
         )
@@ -942,8 +943,9 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
         action: HeatPumpWaterTankAction,
         time_step: int,
         mode: int = 0,
+        deficit: int = 0,
     ) -> float:
-        terms = self.edge_terms(state, action, time_step, mode)
+        terms = self.edge_terms(state, action, time_step, mode, deficit)
         return self.cost_to_successor(terms, state, next_state, action, time_step)
 
     def short_cycle_penalty(
@@ -952,13 +954,14 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
         action: HeatPumpWaterTankAction,
         time_step: int,
         mode: int = 0,
+        deficit: int = 0,
     ) -> float:
         if not self.params.short_cycle_penalty_enabled:
             return 0.0
         if mode:
             return 0.0
 
-        for cached_action, next_mode in self.get_available_actions(state, time_step, mode):
+        for cached_action, next_mode in self.get_available_actions(state, time_step, mode, deficit):
             if cached_action == action:
                 if next_mode:
                     return 0.0

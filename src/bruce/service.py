@@ -350,7 +350,7 @@ def path_words(graph: Graph, request: FloParams, first: Edge) -> PathWords:
         hp_avg_w.append(round(edge.elec_used_kwh / h * 1000))
         clipped_heat_cost = asset.clipped_heat_cost(edge.tail.deficit, edge.action, t)
         comfort_cost = asset.comfort_cost(edge.tail.deficit, edge.action, t)
-        steps_cost += asset.cost(start, end, edge.action, t, edge.tail.mode) + clipped_heat_cost + comfort_cost
+        steps_cost += asset.cost(start, end, edge.action, t, edge.tail.mode, edge.tail.deficit) + clipped_heat_cost + comfort_cost
         store_wh.append(round(float(end.energy) * 1000))
         top_f.append(round(end.top_temp))
         middle_f.append(round(end.middle_temp))
@@ -361,7 +361,7 @@ def path_words(graph: Graph, request: FloParams, first: Edge) -> PathWords:
         unmet_load.append(asset.unmet_load_penalty(start, end, edge.action, t) + clipped_heat_cost)
         comfort.append(comfort_cost)
         stability.append(asset.stability_penalty(t, edge.elec_used_kwh))
-        short_cycle.append(asset.short_cycle_penalty(start, edge.action, t, edge.tail.mode))
+        short_cycle.append(asset.short_cycle_penalty(start, edge.action, t, edge.tail.mode, edge.tail.deficit))
         if deficit_on:
             house = asset.params.load_kwh[t] if edge.action.house_heat_kwh is None else edge.action.house_heat_kwh
             d = min(max(d + asset.params.load_kwh[t] - house, 0.0), levels[-1])
