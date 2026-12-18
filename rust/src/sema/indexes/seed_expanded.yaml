@@ -1,0 +1,85 @@
+metadata:
+  generated_from: indexes/public_registry.yaml
+  generated_at: '2026-12-09T13:34:48Z'
+  note: Transitive closure of initial_targets
+initial_targets:
+- flo.params:005
+- flo.recommendation:003
+- flo.rerun.request:000
+- flo.rerun.request:001
+- flo.rerun.request:002
+- flo.rerun.request:003
+worklist:
+  formats:
+    git.commit:
+      path: definitions/formats/git.commit.yaml
+    left.right.dot:
+      path: definitions/formats/left.right.dot.yaml
+    non.empty.string:
+      path: definitions/formats/non.empty.string.yaml
+    non.negative.int:
+      path: definitions/formats/non.negative.int.yaml
+    positive.int:
+      path: definitions/formats/positive.int.yaml
+    utc.milliseconds:
+      path: definitions/formats/utc.milliseconds.yaml
+    utc.seconds:
+      path: definitions/formats/utc.seconds.yaml
+    uuid4.str:
+      path: definitions/formats/uuid4.str.yaml
+  enums:
+    gw1.seasonal.storage.mode:
+      '000':
+        path: definitions/enums/gw1.seasonal.storage.mode/000.yaml
+    market.price.unit:
+      '000':
+        path: definitions/enums/market.price.unit/000.yaml
+    market.quantity.unit:
+      '000':
+        path: definitions/enums/market.quantity.unit/000.yaml
+  types:
+    flo.optimal.path:
+      '000':
+        path: definitions/types/flo.optimal.path/000.yaml
+    flo.params:
+      '001':
+        path: definitions/types/flo.params/001.yaml
+      '002':
+        path: definitions/types/flo.params/002.yaml
+      '003':
+        path: definitions/types/flo.params/003.yaml
+      '004':
+        path: definitions/types/flo.params/004.yaml
+      '005':
+        path: definitions/types/flo.params/005.yaml
+    flo.path.penalties.bruce:
+      '002':
+        path: definitions/types/flo.path.penalties.bruce/002.yaml
+    flo.recommendation:
+      '003':
+        path: definitions/types/flo.recommendation/003.yaml
+    flo.rerun.request:
+      '000':
+        path: definitions/types/flo.rerun.request/000.yaml
+      '001':
+        path: definitions/types/flo.rerun.request/001.yaml
+      '002':
+        path: definitions/types/flo.rerun.request/002.yaml
+      '003':
+        path: definitions/types/flo.rerun.request/003.yaml
+    flo.tank.store.path:
+      '000':
+        path: definitions/types/flo.tank.store.path/000.yaml
+    flo.tuning.alice:
+      '000':
+        path: definitions/types/flo.tuning.alice/000.yaml
+    flo.tuning.bruce:
+      '001':
+        path: definitions/types/flo.tuning.bruce/001.yaml
+      '002':
+        path: definitions/types/flo.tuning.bruce/002.yaml
+      '003':
+        path: definitions/types/flo.tuning.bruce/003.yaml
+    price.quantity.unitless:
+      '001':
+        path: definitions/types/price.quantity.unitless/001.yaml

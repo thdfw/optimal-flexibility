@@ -1,0 +1,112 @@
+# GENERATED FILE - DO NOT EDIT
+# Generated from definitions/registry.yaml
+
+
+types:
+  flo.optimal.path:
+    latest_version: "000"
+    versioning_strategy: "literal"
+    versions:
+      "000":
+        summary: "StartUnixS, StepDurationMinutes, HpAvgWList (W), StoreWhList (Wh); axiom StepListLengths."
+
+  flo.params:
+    latest_version: "005"
+    versioning_strategy: "literal"
+    versions:
+      "005":
+        summary: "- COP model is lift-based: CopLwtCoeff -> CopLwtMinusOatCoeff; CopOatCoeff, CopMin, CopMinOatF dropped"
+      "004":
+        summary: "- Tuning: flo.tuning.bruce 002 -> 003"
+      "003":
+        summary: "- Tuning: flo.tuning.bruce 001 -> 002"
+      "002":
+        summary: >
+          - PriceUsdMwhList: add, in place of LmpUsdMwhList and DistUsdMwhList
+          - PriceForecastId: add
+      "001":
+        summary: "- Tuning: flo.tuning.bruce 000 -> 001, NumLayers assigned as TanksModeled times TempSensorsPerTank"
+
+  flo.path.penalties.bruce:
+    latest_version: "002"
+    versioning_strategy: "literal"
+    versions:
+      "002":
+        summary: >
+          - Experimental: add, an open container for penalty series under tuning
+          - UnmetLoadPenaltyUsdList: move into Experimental
+
+  flo.recommendation:
+    latest_version: "003"
+    versioning_strategy: "literal"
+    versions:
+      "003":
+        summary: "- PathPenaltiesList: flo.path.penalties.bruce 001 -> 002"
+
+  flo.rerun.request:
+    latest_version: "003"
+    versioning_strategy: "literal"
+    versions:
+      "003":
+        summary: "- Params: flo.params 005 joins the union; a 004 is lifted to 005"
+      "002":
+        summary: "- Params: flo.params 004 joins the union; a 003 is lifted to 004"
+      "001":
+        summary: "- Params: a flo.params 002 is lifted to 003, its unmet-load penalty off"
+      "000":
+        summary: "Params (oneOf flo.params 001, 002), HpForcedOnSteps and HpForcedOffSteps (non.negative.int, 0 is first step); axioms ForcedStepsWithinHorizon, ForcedOnOffDisjoint."
+
+  flo.tank.store.path:
+    latest_version: "000"
+    versioning_strategy: "literal"
+    versions:
+      "000":
+        summary: "StoreLayers, TopFList, MiddleFList, BottomFList (F), Thermocline1List, Thermocline2List (layer index from the top), EmptyStoreWh, FullStoreWh; axioms StepListLengths, ThermoclinesWithinTheStore, EmptyBelowFull."
+
+  flo.tuning.alice:
+    latest_version: "000"
+    versioning_strategy: "literal"
+    versions:
+      "000":
+        summary: "TypeName and Version only."
+
+  flo.tuning.bruce:
+    latest_version: "003"
+    versioning_strategy: "literal"
+    versions:
+      "003":
+        summary: >
+          - Experimental: add, an open container for knobs under tuning
+          - UnmetLoadPenaltyEnabled, UnmetLoadPenaltyWeight: move into Experimental
+      "002":
+        summary: >
+          - UnmetLoadPenaltyEnabled: add, assigned false
+          - UnmetLoadPenaltyWeight: add, assigned 10
+      "001":
+        summary: "- NumLayers: add"
+
+  price.quantity.unitless:
+    latest_version: "001"
+    versioning_strategy: "literal"
+    versions:
+      "001":
+        summary: "Rename PriceTimes1000/QuantityTimes1000 to PriceX1000/QuantityX1000."
+
+enums:
+  gw1.seasonal.storage.mode:
+    enum_type: "versioned"
+    note: "This enum is versioned; new versions are additive only."
+    versions:
+      "000": {}
+
+  market.price.unit:
+    enum_type: "versioned"
+    note: "This enum is versioned; new versions are additive only."
+    versions:
+      "000": {}
+
+  market.quantity.unit:
+    enum_type: "versioned"
+    note: "This enum is versioned; new versions are additive only."
+    versions:
+      "000": {}

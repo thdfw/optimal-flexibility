@@ -14,6 +14,7 @@ step() { printf '\n=== %s ===\n' "$1"; shift; "$@"; }
 step "sema snapshot staging check" uv run python -P \
   src/bruce/sema/check_staging.py src/bruce/sema_seed_request.yaml \
   --deploy-branch main
+step "Rust crate" rust/ci.sh
 step "pytest" uv run pytest -q "$@"
 
 printf '\nAll checks passed.\n'

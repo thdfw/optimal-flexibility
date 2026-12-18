@@ -552,8 +552,10 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
     ) -> list[tuple[HeatPumpWaterTankAction, int]]:
         """The cached actions assume the house takes the load. With the deficit on, the house
         takes ``_house_heat_kwh`` instead: the off and on actions shift by the difference, so the
-        heat pump still makes zero or its max, and fill-to-full keeps its target. Each action
-        returned carries the house heat of its edge."""
+        heat pump still makes zero or its max, and fill-to-full keeps its target. When that
+        target then takes more than the heat pump's max, because the house also takes the
+        deficit it is owed, the on action is offered instead. Each action returned carries the
+        house heat of its edge."""
         cached = self._available_actions_cache[time_step][(state.index, mode)]
         if not self.params.deficit_enabled:
             return list(cached)
@@ -564,7 +566,16 @@ class HeatPumpWaterTankAsset(Asset[HeatPumpWaterTankState, HeatPumpWaterTankActi
         seen: set[tuple[int, int]] = set()
         for action, next_mode in cached:
             house = self._house_heat_kwh(state, action, time_step, deficit_kwh)
-            if fill is not None and action.index == fill.index:
+            is_fill = fill is not None and action.index == fill.index
+            if is_fill and house > load:
+                max_hp = self._max_hp_heat_out_kwh(state, time_step, mode)
+                losses = self._losses_kwh(state, time_step)
+                if house + losses + action.heat_to_store_kwh > max_hp:
+                    on = np.array([max_hp - load - losses])
+                    action = self.action_space[int(self._discrete_heat_to_store_index(on)[0])]
+                    house = self._house_heat_kwh(state, action, time_step, deficit_kwh)
+                    next_mode, is_fill = 1, False
+            if is_fill:
                 index = action.index
             else:
                 shifted = np.array([action.heat_to_store_kwh + load - house])

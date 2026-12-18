@@ -117,6 +117,25 @@ def test_hot_tank_repays_at_most_the_deficit() -> None:
     assert _off_action(asset, state, 2).house_heat_kwh == pytest.approx(load + 2.0)
 
 
+def test_no_action_needs_more_than_the_heat_pumps_maximum() -> None:
+    """A fill-to-full that fits when the house takes the load may not when it also takes the
+    deficit it is owed: the node then offers the full-power action instead."""
+    asset = HeatPumpWaterTankAsset(_params(**DEFICIT_ON, deficit_step_kwh=2.5))
+    replaced = 0
+    for mode in asset.get_modes():
+        # Within 2%: actions are rounded to 0.1 kWh, and the max is worked out at the load's COP.
+        max_elec_kwh = 1.02 * asset._max_hp_elec_in_kwh(0, asset._turn_on_minutes(0, mode))
+        for state in asset.state_space[::5]:
+            cached = asset._available_actions_cache[0][(state.index, mode)]
+            for deficit in range(len(asset.get_deficit_levels_kwh())):
+                available = asset.get_available_actions(state, 0, mode, deficit)
+                for action, _ in available:
+                    assert asset.elec_used_kwh(state, action, 0) <= max_elec_kwh
+                if not any(next_mode for _, next_mode in cached) and any(next_mode for _, next_mode in available):
+                    replaced += 1
+    assert replaced > 0
+
+
 def _expected_level(asset: HeatPumpWaterTankAsset, successors: list[tuple[int, float]]) -> float:
     levels = asset.get_deficit_levels_kwh()
     return sum(weight * levels[i] for i, weight in successors)
@@ -261,6 +280,9 @@ PEAK_HOURS = range(4, 8)
 B_HORIZON = 12
 B_LOAD = 6.0
 B_DEFICIT_MAX = 6.0
+# The house can carry this peak only if the heat pump can fill the tank and repay the house around
+# it; the default 9.66 kW cannot, and runs during the peak.
+PEAK_HP_MAX_KW = 12.0
 B_MASS_FLOW = B_LOAD * 3600 / (4.184 * (-24.556 + 0.305 * 120) * 5 / 9)
 
 
@@ -315,8 +337,8 @@ def _plan(deficit: bool, prices: tuple[float, ...] = tuple(PEAK), **overrides: o
 
 
 def test_the_house_carries_the_peak_the_tank_cannot() -> None:
-    cost_off, off = _plan(False)
-    cost_on, on = _plan(True)
+    cost_off, off = _plan(False, hp_max_kw_elec=PEAK_HP_MAX_KW)
+    cost_on, on = _plan(True, hp_max_kw_elec=PEAK_HP_MAX_KW)
     # Without the house, the tank runs out and the heat pump runs during the peak.
     assert sum(off[t].elec_kwh for t in PEAK_HOURS) > 1
     # With it, the house gives up heat during the peak instead, and the plan is cheaper.
@@ -326,15 +348,15 @@ def test_the_house_carries_the_peak_the_tank_cannot() -> None:
 
 
 def test_the_deficit_is_repaid_after_the_peak() -> None:
-    _, on = _plan(True)
+    _, on = _plan(True, hp_max_kw_elec=PEAK_HP_MAX_KW)
     after = on[PEAK_HOURS[-1] + 1 :]
     assert any(s.house_kwh > B_LOAD + 0.5 for s in after)
     assert after[-1].deficit_kwh < max(s.deficit_kwh for s in after) - 1
 
 
 def test_a_heavier_comfort_cost_keeps_the_house_further_from_its_max() -> None:
-    _, light = _plan(True, comfort_cost_weight=0.1)
-    _, heavy = _plan(True, comfort_cost_weight=1.0)
+    _, light = _plan(True, hp_max_kw_elec=PEAK_HP_MAX_KW, comfort_cost_weight=0.1)
+    _, heavy = _plan(True, hp_max_kw_elec=PEAK_HP_MAX_KW, comfort_cost_weight=1.0)
     assert max(s.deficit_kwh for s in heavy) < max(s.deficit_kwh for s in light) - 1
     assert sum(s.deficit_kwh for s in heavy) < sum(s.deficit_kwh for s in light)
 

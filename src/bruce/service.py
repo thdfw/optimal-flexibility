@@ -26,6 +26,7 @@ from importlib import metadata
 from pathlib import Path
 from typing import NamedTuple
 
+from bruce import rust
 from bruce.graph_optimizer import Graph
 from bruce.graph_optimizer.assets.heat_pump_water_tank import (
     HeatPumpWaterTankAsset,
@@ -472,5 +473,12 @@ def recommend_bytes(request_bytes: bytes) -> bytes:
     """The boundary as bytes: ``flo.params`` JSON in, ``flo.recommendation``
     JSON out. A caller holds its own twin of each word and nothing of
     bruce's; this is the one call an LTN or a service makes. A 002, 003 or 004
-    request is lifted to 005 before it is solved."""
-    return recommend(flo_params_from_bytes(request_bytes)).to_bytes()
+    request is lifted to 005 before it is solved.
+
+    With ``RustEnabled`` in the tuning's ``Experimental``, the Rust port solves
+    it (``bruce.rust``); the answer is the same. Without the key, the Python
+    does."""
+    flo = flo_params_from_bytes(request_bytes)
+    if isinstance(flo.tuning, FloTuningBruce) and experimental_knob_or(flo.tuning, "RustEnabled", bool, False):
+        return rust.recommend_bytes(request_bytes)
+    return recommend(flo).to_bytes()
