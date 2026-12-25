@@ -1,0 +1,14 @@
+enums:
+  gw1.seasonal.storage.mode: seasonal.storage.mode
+  market.price.unit: market.price.unit
+  market.quantity.unit: market.quantity.unit
+types:
+  flo.optimal.path: flo.optimal.path
+  flo.params: flo.params
+  flo.path.penalties.bruce: flo.path.penalties.bruce
+  flo.recommendation: flo.recommendation
+  flo.rerun.request: flo.rerun.request
+  flo.tank.store.path: flo.tank.store.path
+  flo.tuning.alice: flo.tuning.alice
+  flo.tuning.bruce: flo.tuning.bruce
+  price.quantity.unitless: price.quantity.unitless

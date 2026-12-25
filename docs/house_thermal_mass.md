@@ -70,10 +70,14 @@ The higher the SWT, the faster the house recovers, but the lower the COP. This i
 To carry this through time, we track the house deficit $D(t) \geq 0$ throughout the FLO's graph: the heat (in kWh) the house has released below setpoint and has not been given back yet. In each hour, the house releases:
 
 $$
-\Delta Q_{house}(t, SWT) = Q_{load}(t) - Q_{dist,chc}(SWT)
+\Delta Q_{house}(t, SWT) = Q_{load}(t) - Q_{chc}(SWT), \qquad Q_{chc}(SWT) = \rho \cdot Q_{dist,chc}(SWT)
 $$
 
-and the deficit becomes:
+The FLO works in heat pump thermal kWh throughout, like $Q_{load}$: distribution kWh times $\rho$, the ratio of the heat measured by the heat pump sensors to the heat measured by the distribution sensors. $\rho$ covers both the losses between them and the differences between their sensors, and can reach 1.6. $Q_{dist,chc}$, $D^{max}$ and the $k_i$ are measured by the distribution sensors, so the FLO converts them once, when it reads its request: it multiplies $m_{chc}$, $D^{max}$, $D(0)$ and the levels' step by $\rho$. $\rho$ then appears nowhere else in the FLO, and the deficit is in heat pump thermal kWh too. Leaving $\rho$ out would make the deficit grow by $(\rho - 1) \cdot Q_{dist,chc}$ every hour at RSWT.
+
+The SWT of an hour is the heat pump's expected leaving water temperature when it runs, and the kWh-weighted temperature of the water drawn from the top of the tank when it discharges.
+
+The deficit becomes:
 
 $$
 D(t+1) = \min\Big(D^{max},\ \max\big(0,\ D(t) + \Delta Q_{house}(t, SWT(t))\big)\Big)
@@ -81,11 +85,15 @@ $$
 
 The deficit grows when the distribution system can't keep up with the load, and shrinks when it can deliver more. The $\max(0, \cdot)$ covers the case where the house is at setpoint and the SWT is warm enough: the thermostats then stop calling constantly, the house receives exactly $Q_{load}$, and the deficit stays at zero.
 
+In the FLO's energy balance, the house therefore takes $\min\big(Q_{chc}(SWT),\ Q_{load} + D\big)$ instead of $Q_{load}$.
+
 The $\min(D^{max}, \cdot)$ keeps the deficit within the comfort band (see [Temperature change by zone](#temperature-change-by-zone)), but it must not be free. Physically, the house keeps cooling past $D^{max}$; capping the deficit without a cost would let the FLO run with cold water indefinitely once at $D^{max}$, which is the "free energy" problem the deficit is meant to remove. The heat clipped by the cap, $\max\big(0,\ D(t) + \Delta Q_{house}(t, SWT(t)) - D^{max}\big)$, is therefore charged as unmet load, at a cost high enough that the FLO only does this when no action can avoid it (e.g. the heat pump can't keep up). We cap and charge rather than forbid these transitions, so that the FLO still has a path when every action exceeds $D^{max}$.
+
+The deficit left at the end of the horizon is charged too, at the price the tank's terminal cost gives heat. Otherwise the FLO would push its debt past the horizon.
 
 Three remarks:
 - The deficit is tracked in energy, not in temperature. The house has recovered when the heat has been given back, not when the air is back at setpoint: the air recovers faster than the walls and floors (see below).
-- This equation does not use RSWT: the deficit stops growing at the SWT where $Q_{dist,chc}(SWT) = Q_{load}$, which is the RSWT implied by the constant heat call regression. The FLO uses RSWT elsewhere too, so it must use this same value. Otherwise the deficit will grow or shrink while the rest of the FLO thinks the house is exactly at RSWT.
+- This equation does not use RSWT: the deficit stops growing at the SWT where $Q_{chc}(SWT) = Q_{load}$, which is the RSWT implied by the constant heat call regression (and how the scada computes RSWT). The FLO uses RSWT elsewhere too, so it must use this same value. Otherwise the deficit will grow or shrink while the rest of the FLO thinks the house is exactly at RSWT.
 - $Q_{dist,chc}$ assumes the zones are in constant heat call. Inside a single hour, the zones can get back to setpoint before the hour is over and stop calling constantly; the $\max(0, \cdot)$ caps the deficit at zero in that case, which is enough at hourly resolution.
 
 Adding $D$ as a state makes the FLO's graph 3–4x (assuming we need only 3-4 discrete states for the house's thermal mass) bigger, which we are ready to accept.
@@ -104,7 +112,17 @@ $$
 D^{max} = \min_i \frac{\Delta T_i^{max}}{k_i}
 $$
 
-Below $D^{max}$, the deficit also carries a comfort cost that increases as the house drains, through the zone temperature drops $\Delta T_i$.
+Below $D^{max}$, a comfort cost charges, each hour, the deficit $D'$ reached at the end of the hour:
+
+$$
+C_{comfort} = p^{max} \cdot \Big(v \cdot D' + w \cdot \frac{D'^2}{D^{max}}\Big)
+$$
+
+where $p^{max}$ is the max price of heat over the horizon (as for unmet load). It has two terms:
+- The linear term, the holding cost, keeps the house's thermal mass a buffer rather than storage the FLO plans on. The FLO cannot tell a plan from an emergency, since it applies the same costs on every run; what differs is the alternative. When it plans ahead, it can store the heat in the tank at a cheap hour instead; when the load turned out higher than forecast in the middle of an expensive period, its only alternative is the heat pump at peak prices. Borrowing a kWh from the house for $h$ hours costs $h \cdot v \cdot p^{max}$, more than storing it in the tank ahead but less than making it at peak, so the FLO fills the tank first and borrows from the house only when the tank cannot cover the load. Without this term, the first kWh of deficit would be almost free, and the FLO would always plan to borrow a little. The one case it does not separate is a tank that is full and a peak longer than it can cover: the plan then counts on the house, as in an emergency, but this does not keep it from charging the tank.
+- The quadratic term keeps a margin against model errors, so that the FLO does not sit at $D^{max}$: holding one more kWh at $D^{max}$ for an hour costs $2w \cdot p^{max}$ more.
+
+We start with $v = 0.1$ and $w = 0.1$.
 
 The $k_i$ are not the same in both directions. The house has fast thermal mass (air, furniture, surfaces) and slow thermal mass (walls, floors, structure):
 - When the house discharges, the air cools first and the slow mass follows over hours, so the temperature drop per kWh released also depends on how long the discharge lasts.
@@ -116,10 +134,10 @@ We therefore fit $k_i$ only on discharge episodes, ideally of the duration the F
 
 The FLO receives the deficit at the start of each run as a parameter, $D(0)$. It cannot be read from the zone temperatures alone: right after a recovery, the air is back at setpoint but the slow mass is still owed heat, so the debt would be erased.
 
-Instead, the caller carries $D$ over from one hour to the next, using the heat actually delivered:
+Instead, the caller carries $D$ over from one hour to the next, using the heat actually delivered. The caller works in distribution kWh, which its sensors measure; the FLO multiplies $D(0)$ by $\rho$ (see [House deficit](#house-deficit)):
 
 $$
-D_{carried} = \min\Big(D^{max},\ \max\big(0,\ D_{prev} + Q_{load}^{est} - Q_{dist}^{measured}\big)\Big)
+D_{carried} = \min\Big(D^{max},\ \max\big(0,\ D_{prev} + Q_{load}^{est} / \rho - Q_{dist}^{measured}\big)\Big)
 $$
 
 The zone temperatures can only raise this estimate, catching a house colder than the model thinks:
@@ -128,7 +146,7 @@ $$
 D(0) = \max\Big(D_{carried},\ \max_i \frac{\max\big(0,\ T_i^{setpoint} - T_i\big)}{k_i}\Big)
 $$
 
-Errors in $Q_{load}^{est}$ can make $D$ drift. To prevent this, $D$ is reset to 0 when no zone has been in constant heat call for a full hour: the thermostats are then satisfied, so the house is not owed heat.
+Errors in $Q_{load}^{est}$ can make $D$ drift. To prevent this, $D$ is reset to 0 when every zone has been in heat call less than 80% of the last 15 minutes: the thermostats are then satisfied, so the house is not owed heat. A zone that is owed heat is below setpoint and calls constantly.
 
 ## Storing heat in the water tank
 

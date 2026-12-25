@@ -42,6 +42,26 @@ class HeatPumpWaterTankParams(Params):
     rswt_penalty_exponent_rate: float = 0.05
     rswt_penalty_decay_max_hour: int = 12
 
+    # House thermal mass (see docs/house_thermal_mass.md). Everything here is in heat pump
+    # thermal kWh, like load_kwh: the caller converts from distribution kWh (times rho).
+    # Constant heat call (chc) regression: SWT - RWT = chc_delta_t_intercept_f
+    # + chc_delta_t_swt_coeff * SWT, at chc_mass_flow_kg_h. That mass flow is the distribution's
+    # times rho, so that the chc heat is in heat pump thermal kWh.
+    deficit_enabled: bool = False
+    chc_delta_t_intercept_f: float | None = None
+    chc_delta_t_swt_coeff: float | None = None
+    chc_mass_flow_kg_h: float | None = None
+    deficit_max_kwh: float | None = None
+    deficit_step_kwh: float = 1.0
+    # Comfort cost per hour: max heat price * (deficit_holding_cost_weight * D
+    # + comfort_cost_weight * D^2 / deficit_max_kwh). The linear term keeps the house a buffer
+    # rather than storage the FLO plans on: borrowing a kWh for h hours costs
+    # h * deficit_holding_cost_weight times the max heat price. The quadratic term keeps a
+    # margin below deficit_max_kwh: holding one more kWh at the max for an hour costs
+    # 2 * comfort_cost_weight more.
+    deficit_holding_cost_weight: float = 0.1
+    comfort_cost_weight: float = 0.1
+
     # Unmet load penalty
     unmet_load_penalty_enabled: bool = True
     unmet_load_penalty_weight: float = 10.0
@@ -72,6 +92,7 @@ class HeatPumpWaterTankParams(Params):
     initial_bottom_temp: float = 100
     initial_thermocline1: int = 9
     initial_thermocline2: int = 9
+    initial_deficit_kwh: float = 0
 
     # Forecasts
     rswt_f: list[float]
@@ -135,6 +156,37 @@ class HeatPumpWaterTankParams(Params):
             raise ValueError(f"initial_thermocline2 ({th2}) must be >= initial_thermocline1 ({th1})")
         return self
 
+    @model_validator(mode="after")
+    def _validate_deficit(self) -> Self:
+        if self.initial_deficit_kwh < 0:
+            raise ValueError(f"initial_deficit_kwh must be >= 0, got {self.initial_deficit_kwh}")
+        if self.deficit_step_kwh <= 0:
+            raise ValueError(f"deficit_step_kwh must be positive, got {self.deficit_step_kwh}")
+        if self.comfort_cost_weight < 0:
+            raise ValueError(f"comfort_cost_weight must be >= 0, got {self.comfort_cost_weight}")
+        if self.deficit_holding_cost_weight < 0:
+            raise ValueError(f"deficit_holding_cost_weight must be >= 0, got {self.deficit_holding_cost_weight}")
+        if not self.deficit_enabled:
+            return self
+        required = ("chc_delta_t_intercept_f", "chc_delta_t_swt_coeff", "chc_mass_flow_kg_h", "deficit_max_kwh")
+        missing = [name for name in required if getattr(self, name) is None]
+        if missing:
+            raise ValueError(f"deficit_enabled requires {missing}")
+        for name in ("chc_mass_flow_kg_h", "deficit_max_kwh"):
+            if getattr(self, name) <= 0:
+                raise ValueError(f"{name} must be positive, got {getattr(self, name)}")
+        return self
+
+    def chc_heat_kwh(self, swt_f: float, hours: float) -> float:
+        """Heat the house takes in constant heat call at ``swt_f`` over ``hours``, in heat pump
+        thermal kWh (``chc_mass_flow_kg_h`` carries rho)."""
+        intercept, coeff, mass_flow = self.chc_delta_t_intercept_f, self.chc_delta_t_swt_coeff, self.chc_mass_flow_kg_h
+        if intercept is None or coeff is None or mass_flow is None:
+            raise ValueError("chc_heat_kwh requires the chc parameters")
+        delta_t_f = max(0.0, intercept + coeff * swt_f)
+        # 4.184 kJ/kg/K as the scada's heating_curve.rswt_f, so that the chc heat at its RSWT is its load.
+        return mass_flow * hours * 4.184 / 3600 * delta_t_f * 5 / 9
+
     def delta_T(self, swt: float) -> float:
         return self.hp_constant_lift_f
 
@@ -158,6 +210,7 @@ class HeatPumpWaterTankParams(Params):
             "initial_bottom_temp",
             "initial_thermocline1",
             "initial_thermocline2",
+            "initial_deficit_kwh",
             "hp_currently_on",
         })
         old_dict = self.model_dump()

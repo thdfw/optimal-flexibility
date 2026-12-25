@@ -156,8 +156,23 @@ class Asset(ABC, Generic[S, A, P]):
     def initial_mode(self) -> int:
         return self.get_modes()[0]
 
+    def get_deficit_levels_kwh(self) -> list[float]:
+        """House deficit levels: a node dimension like modes, kept out of the state and the transition matrix."""
+        return [0.0]
+
+    def initial_deficit_index(self) -> int:
+        return 0
+
+    def deficit_successors(self, state: S, deficit_index: int, action: A, time_step: int) -> list[tuple[int, float]]:
+        """Deficit level indices the transition leads to and their weights, which sum to 1."""
+        return [(deficit_index, 1.0)]
+
+    def deficit_cost(self, state: S, deficit_index: int, action: A, time_step: int) -> float:
+        """The edge cost that depends on the deficit, added to the edge's cost."""
+        return 0.0
+
     @abstractmethod
-    def get_available_actions(self, state: S, time_step: int, mode: int = 0) -> list[tuple[A, int]]:
+    def get_available_actions(self, state: S, time_step: int, mode: int = 0, deficit: int = 0) -> list[tuple[A, int]]:
         raise NotImplementedError
 
     @abstractmethod
@@ -190,11 +205,11 @@ class Asset(ABC, Generic[S, A, P]):
         raise NotImplementedError
 
     @abstractmethod
-    def cost(self, state: S, next_state: S, action: A, time_step: int, mode: int = 0) -> float:
+    def cost(self, state: S, next_state: S, action: A, time_step: int, mode: int = 0, deficit: int = 0) -> float:
         raise NotImplementedError
 
     @abstractmethod
-    def edge_terms(self, state: S, action: A, time_step: int, mode: int = 0) -> EdgeTerms:
+    def edge_terms(self, state: S, action: A, time_step: int, mode: int = 0, deficit: int = 0) -> EdgeTerms:
         """The asset's cost terms for an edge that do not depend on the successor state."""
         raise NotImplementedError
 
@@ -227,4 +242,8 @@ class Asset(ABC, Generic[S, A, P]):
         return True
 
     def terminal_node_cost(self, state: S) -> float:
+        return 0.0
+
+    def terminal_deficit_cost(self, deficit_index: int) -> float:
+        """Cost of the deficit left at the end of the horizon, added to the terminal node cost."""
         return 0.0

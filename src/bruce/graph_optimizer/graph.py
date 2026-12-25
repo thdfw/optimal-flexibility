@@ -16,16 +16,17 @@ class PriceQuantityPair:
 
 
 class Node(Generic[S]):
-    def __init__(self, state: S, time_step: int, mode: int = 0):
+    def __init__(self, state: S, time_step: int, mode: int = 0, deficit: int = 0):
         self.state = state
         self.time_step = time_step
         self.mode = mode
+        self.deficit = deficit
         self.pathcost = 1e9
         self.best_edge: Edge[S, Any] | None = None
-        self.shortest_path_elec: list[float] = []
 
     def __repr__(self):
-        return f"[{self.time_step}|{self.mode}]{self.state}"
+        deficit = f"|D{self.deficit}" if self.deficit else ""
+        return f"[{self.time_step}|{self.mode}{deficit}]{self.state}"
 
 
 class Edge(Generic[S, A]):
@@ -80,23 +81,25 @@ class Graph(Generic[S, A, P]):
         self.transition_matrix = get_transition_matrix(self.asset)
 
     def create_nodes(self):
-        """For every time step, create a layer of nodes for each (state, mode) pair."""
+        """For every time step, create a layer of nodes for each (state, mode, deficit) triple."""
         modes = self.asset.get_modes()
+        deficits = range(len(self.asset.get_deficit_levels_kwh()))
         self.nodes: dict[int, list[Node[S]]] = {}
-        self.nodes_by: dict[int, dict[tuple[int, int], Node[S]]] = {}
+        self.nodes_by: dict[int, dict[tuple[int, int, int], Node[S]]] = {}
         for time_step in range(self.N + 1):
             layer: list[Node[S]] = []
-            by_index: dict[tuple[int, int], Node[S]] = {}
-            for mode in modes:
-                for state in self.asset.state_space:
-                    node = Node(state, time_step, mode)
-                    layer.append(node)
-                    by_index[(state.index, mode)] = node
+            by_index: dict[tuple[int, int, int], Node[S]] = {}
+            for deficit in deficits:
+                for mode in modes:
+                    for state in self.asset.state_space:
+                        node = Node(state, time_step, mode, deficit)
+                        layer.append(node)
+                        by_index[(state.index, mode, deficit)] = node
             self.nodes[time_step] = layer
             self.nodes_by[time_step] = by_index
 
         for node in self.nodes[self.N]:
-            node.pathcost = self.asset.terminal_node_cost(node.state)
+            node.pathcost = self.asset.terminal_node_cost(node.state) + self.asset.terminal_deficit_cost(node.deficit)
 
         self.bid_nodes: list[Node[S]] = list(self.nodes[0])
 
@@ -111,7 +114,7 @@ class Graph(Generic[S, A, P]):
                 if time_step <= 1:
                     self.bid_edges[node] = []
 
-                available_actions = self.asset.get_available_actions(node.state, time_step, node.mode)
+                available_actions = self.asset.get_available_actions(node.state, time_step, node.mode, node.deficit)
 
                 for action, next_mode in available_actions:
                     variant = self.asset.transition_variant(node.state, action, time_step)
@@ -122,13 +125,24 @@ class Graph(Generic[S, A, P]):
                         for next_state in next_states
                     ):
                         continue
-                    heads = tuple(self.nodes_by[time_step + 1][(index, next_mode)] for index, _ in successors)
-                    weights = tuple(weight for _, weight in successors)
-                    terms = self.asset.edge_terms(node.state, action, time_step, node.mode)
+                    deficit_successors = self.asset.deficit_successors(node.state, node.deficit, action, time_step)
+                    next_layer = self.nodes_by[time_step + 1]
+                    heads = tuple(
+                        next_layer[(index, next_mode, deficit)]
+                        for index, _ in successors
+                        for deficit, _ in deficit_successors
+                    )
+                    weights = tuple(
+                        weight * deficit_weight
+                        for _, weight in successors
+                        for _, deficit_weight in deficit_successors
+                    )
+                    terms = self.asset.edge_terms(node.state, action, time_step, node.mode, node.deficit)
                     cost = sum(
                         weight * self.asset.cost_to_successor(terms, node.state, next_state, action, time_step)
-                        for next_state, weight in zip(next_states, weights, strict=True)
+                        for next_state, (_, weight) in zip(next_states, successors, strict=True)
                     )
+                    cost += self.asset.deficit_cost(node.state, node.deficit, action, time_step)
                     edge = Edge(node, heads, weights, cost, action, terms.elec_used_kwh)
                     self.edges[node].append(edge)
                     if time_step <= 1:
@@ -138,7 +152,6 @@ class Graph(Generic[S, A, P]):
 
     def find_shortest_path(self) -> None:
         self._time_and_log(self._find_shortest_path, "Found shortest path")
-        self._populate_shortest_path_elec()
 
     def _find_shortest_path(self) -> None:
         for time_step in range(self.N - 1, -1, -1):
@@ -159,6 +172,8 @@ class Graph(Generic[S, A, P]):
         """
         steps: list[tuple[Edge[S, A], Node[S]]] = []
         drift = 0.0
+        deficit_levels = self.asset.get_deficit_levels_kwh()
+        deficit_drift = 0.0
         edge: Edge[S, A] | None = first_edge
         while edge is not None and (max_steps is None or len(steps) < max_steps):
             quantities = [self.asset.rollout_quantity(head.state) for head in edge.heads]
@@ -172,32 +187,33 @@ class Graph(Generic[S, A, P]):
                     key=lambda hq: abs(drift + hq[1] - target),
                 )
                 drift += q - target
+            if len(deficit_levels) > 1:
+                # Same for the deficit: among the heads with the chosen tank state, keep the
+                # deficit level that keeps the plan's deficit closest to the weighted one.
+                target_deficit = sum(
+                    w * deficit_levels[h.deficit] for h, w in zip(edge.heads, edge.weights, strict=True)
+                )
+                same_state = [h for h in edge.heads if h.state.index == head.state.index]
+                head = min(
+                    same_state,
+                    key=lambda h: abs(deficit_drift + deficit_levels[h.deficit] - target_deficit),
+                )
+                deficit_drift += deficit_levels[head.deficit] - target_deficit
             steps.append((edge, head))
             edge = head.best_edge
         return steps
 
-    def _populate_shortest_path_elec(self) -> None:
-        if not hasattr(self, "nodes") or 1 not in self.nodes:
-            return
-        path_steps = getattr(self.params, "stability_penalty_horizon_hours", self.N)
-        path_steps = min(int(path_steps), self.N)
-        for node in self.nodes[1]:
-            node.shortest_path_elec = []
-            if node.best_edge is None:
-                continue
-            for edge, _ in self.rollout(node.best_edge, max_steps=path_steps):
-                node.shortest_path_elec.append(round(edge.elec_used_kwh, 1))
-
     def find_initial_node(self) -> Node[S]:
         closest = self.asset.closest_state(self.asset.initial_state())
         mode = self.asset.initial_mode()
+        deficit = self.asset.initial_deficit_index()
         nodes_by_0 = getattr(self, "nodes_by", None)
         if nodes_by_0 is not None:
-            return nodes_by_0[0][(closest.index, mode)]
+            return nodes_by_0[0][(closest.index, mode, deficit)]
         for node in self.bid_nodes:
-            if node.state == closest and node.mode == mode:
+            if node.state == closest and node.mode == mode and node.deficit == deficit:
                 return node
-        raise RuntimeError(f"No step-0 node for initial state {closest} and mode {mode}")
+        raise RuntimeError(f"No step-0 node for initial state {closest}, mode {mode} and deficit {deficit}")
 
     def trim_graph_for_waiting(self) -> None:
         """Keep only nodes and edges for the first time step to generate a bid later."""

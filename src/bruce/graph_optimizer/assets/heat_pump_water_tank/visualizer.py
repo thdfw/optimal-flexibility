@@ -209,7 +209,7 @@ def graph_plot_data(graph: HpGraph) -> dict[str, Any]:
             hp_kwh_el = asset.elec_used_kwh(node.state, edge.action, t)
             sp_stability_penalty.append(asset.stability_penalty(t, hp_kwh_el))
             sp_short_cycle_penalty.append(
-                asset.short_cycle_penalty(node.state, edge.action, t, node.mode)
+                asset.short_cycle_penalty(node.state, edge.action, t, node.mode, node.deficit)
             )
 
         st = node.state
@@ -225,7 +225,7 @@ def graph_plot_data(graph: HpGraph) -> dict[str, Any]:
         for e in sp_stored_energy
     ]
     terminal_node = path_nodes[-1]
-    terminal_cost = asset.terminal_node_cost(terminal_node.state)
+    terminal_cost = asset.terminal_node_cost(terminal_node.state) + asset.terminal_deficit_cost(terminal_node.deficit)
     terminal_cost_full = asset.terminal_cost_full()
     terminal_cost_pct = (
         100.0 * terminal_cost / terminal_cost_full if terminal_cost_full > 0 else 0.0
@@ -432,6 +432,12 @@ def plot_graph_results(
     sp_unmet_load_penalty: list[float] = []
     sp_stability_penalty: list[float] = []
     sp_short_cycle_penalty: list[float] = []
+    sp_comfort_cost: list[float] = []
+    sp_house_kw: list[float] = []
+    deficit_on = params.deficit_enabled
+    levels = asset.get_deficit_levels_kwh()
+    # The deficit the plan leaves the house in, before splitting into the graph's levels.
+    sp_deficit: list[float] = [params.initial_deficit_kwh]
 
     path_nodes, path_edges = _path_nodes_and_edges(graph, initial_node)
 
@@ -446,6 +452,7 @@ def plot_graph_results(
             sp_unmet_load_penalty.append(0.0)
             sp_stability_penalty.append(0.0)
             sp_short_cycle_penalty.append(0.0)
+            sp_comfort_cost.append(0.0)
         else:
             edge = path_edges[i]
             t = node.time_step
@@ -460,8 +467,18 @@ def plot_graph_results(
             hp_kwh_el = asset.elec_used_kwh(node.state, edge.action, t)
             sp_stability_penalty.append(asset.stability_penalty(t, hp_kwh_el))
             sp_short_cycle_penalty.append(
-                asset.short_cycle_penalty(node.state, edge.action, t, node.mode)
+                asset.short_cycle_penalty(node.state, edge.action, t, node.mode, node.deficit)
             )
+            if deficit_on:
+                sp_unmet_load_penalty[-1] += asset.clipped_heat_cost(node.deficit, edge.action, t)
+                sp_comfort_cost.append(asset.comfort_cost(node.deficit, edge.action, t))
+                house = edge.action.house_heat_kwh
+                house = params.load_kwh[t] if house is None else house
+                sp_house_kw.append(house / dt)
+                next_d = sp_deficit[-1] + params.load_kwh[t] - house
+                sp_deficit.append(min(max(next_d, 0.0), levels[-1]))
+            else:
+                sp_comfort_cost.append(0.0)
 
         st = node.state
         sp_top_temp.append(st.top_temp)
@@ -476,7 +493,7 @@ def plot_graph_results(
         for e in sp_stored_energy
     ]
     terminal_node = path_nodes[-1]
-    terminal_cost = asset.terminal_node_cost(terminal_node.state)
+    terminal_cost = asset.terminal_node_cost(terminal_node.state) + asset.terminal_deficit_cost(terminal_node.deficit)
     terminal_cost_full = asset.terminal_cost_full()
     terminal_cost_pct = (
         100.0 * terminal_cost / terminal_cost_full if terminal_cost_full > 0 else 0.0
@@ -495,12 +512,19 @@ def plot_graph_results(
     start_dt = step_starts[0]
     title_start = start_dt.strftime("%b %d, %Y %H:%M %Z")
     total_cost_str = f"${round(initial_node.pathcost, 2)}"
-    fig, ax = plt.subplots(3, 1, sharex=True, figsize=(12, 8), gridspec_kw={"height_ratios": [3, 3, 2]})
+    if deficit_on:
+        fig, ax = plt.subplots(
+            4, 1, sharex=True, figsize=(12, 10), gridspec_kw={"height_ratios": [3, 3, 2, 2]}
+        )
+    else:
+        fig, ax = plt.subplots(3, 1, sharex=True, figsize=(12, 8), gridspec_kw={"height_ratios": [3, 3, 2]})
 
     _highlight_high_elec_price(ax[0], sp_time, list(params.elec_price_mwh))
 
     ax[0].step(sp_time, sp_hp_heat_out_kw, where="post", color="tab:blue", alpha=0.6, label="HP")
     ax[0].step(sp_time[:-1], load_kw, where="post", color="tab:red", alpha=0.6, label="Load")
+    if deficit_on:
+        ax[0].step(sp_time[:-1], sp_house_kw, where="post", color="tab:green", alpha=0.8, label="House")
     ax[0].legend(loc="upper left")
     ax[0].set_ylabel("Heating power [kW]")
     if max(sp_hp_heat_out_kw) > 0:
@@ -643,6 +667,7 @@ def plot_graph_results(
     unmet_vals = sp_unmet_load_penalty[:-1]
     stab_vals = sp_stability_penalty[:-1]
     short_vals = sp_short_cycle_penalty[:-1]
+    comfort_vals = sp_comfort_cost[:-1]
     terminal_vals = [0.0] * len(sp_time_mid)
     if terminal_vals and params.terminal_cost_enabled:
         terminal_vals[-1] = terminal_cost
@@ -692,6 +717,17 @@ def plot_graph_results(
             label="Short-cycle penalty",
         )
         stack_bottom = [b + v for b, v in zip(stack_bottom, short_vals)]
+    if deficit_on:
+        ax[2].bar(
+            sp_time_mid,
+            comfort_vals,
+            bottom=stack_bottom,
+            width=bar_width_penalty_days,
+            color="tab:olive",
+            alpha=0.7,
+            label="Comfort cost",
+        )
+        stack_bottom = [b + v for b, v in zip(stack_bottom, comfort_vals)]
     if params.terminal_cost_enabled:
         ax[2].bar(
             sp_time_mid,
@@ -703,7 +739,17 @@ def plot_graph_results(
             label=f"Terminal cost ({terminal_cost_pct:.0f}% of max)",
         )
 
-    ax[2].set_xlabel("Time (America/New_York)")
+    if deficit_on:
+        ax[3].plot(sp_time[: len(sp_deficit)], sp_deficit, color="tab:green", marker="o", markersize=3, label="Deficit")
+        node_levels = [levels[n.deficit] for n in path_nodes]
+        ax[3].plot(
+            sp_time[: len(node_levels)], node_levels, color="gray", linestyle="none", marker="_", label="Graph level"
+        )
+        ax[3].axhline(levels[-1], color="tab:red", linestyle="--", alpha=0.6, label="D max")
+        ax[3].set_ylabel("House deficit [kWh]")
+        ax[3].set_ylim([-0.2, levels[-1] * 1.15 + 0.1])
+        ax[3].legend(loc="upper right", fontsize=8)
+    ax[-1].set_xlabel("Time (America/New_York)")
     ax[2].set_ylabel("Penalty [$]")
     ax[2].legend(loc="upper right", fontsize=8)
 
@@ -716,6 +762,8 @@ def plot_graph_results(
         per_series_max.append(max(stab_vals, default=0.0))
     if params.short_cycle_penalty_enabled:
         per_series_max.append(max(short_vals, default=0.0))
+    if deficit_on:
+        per_series_max.append(max(comfort_vals, default=0.0))
     if params.terminal_cost_enabled:
         per_series_max.append(terminal_cost)
 
@@ -730,6 +778,8 @@ def plot_graph_results(
             total += stab_vals[i]
         if params.short_cycle_penalty_enabled:
             total += short_vals[i]
+        if deficit_on:
+            total += comfort_vals[i]
         if params.terminal_cost_enabled:
             total += terminal_vals[i]
         max_stack = max(max_stack, total)
